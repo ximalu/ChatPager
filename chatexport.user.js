@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatPager
 // @namespace    chatexport.local
-// @version      0.3.1
+// @version      0.4.0
 // @description  导出 AI 对话为可排版的打印页（PDF / HTML / MD）— 全程本地
 // @author       ximalu
 // @match        https://chatgpt.com/*
@@ -339,8 +339,23 @@
     return true;
   }
   var IMG_PREFIX = "![";
+  function stripWidgets(src) {
+    let out = "";
+    let i = 0;
+    while (i < src.length) {
+      const at = src.indexOf("<AsyncImage", i);
+      if (at < 0) {
+        out += src.slice(i);
+        break;
+      }
+      out += src.slice(i, at) + "\uFF08\u56FE\u7247\uFF09";
+      const end = src.indexOf(">", at);
+      i = end < 0 ? src.length : end + 1;
+    }
+    return out;
+  }
   function md2blocks(md) {
-    const lines = String(md == null ? "" : md).split("\n");
+    const lines = stripWidgets(String(md == null ? "" : md)).split("\n");
     const blocks = [];
     let i = 0;
     const pushP = (buf) => {
@@ -506,9 +521,13 @@
       const msg = node && node.message;
       if (!msg || !msg.author) continue;
       const role = msg.author.role;
-      if (role !== "user" && role !== "assistant" && role !== "system") continue;
+      if (role !== "user" && role !== "assistant") continue;
       const blocks = contentToBlocks(msg.content || {});
       if (!blocks.length) continue;
+      const flat = blocks.map((b) => (b.text || b.code || (b.items || []).join(" ")) + "").join(" ").trim().toLowerCase();
+      if (flat === "original custom instructions no longer available") continue;
+      if (flat.indexOf("this is a copy of a shared chatgpt chat") === 0) continue;
+      if (flat === "new chat") continue;
       const out = { role: role === "system" ? "system" : role, blocks };
       if (msg.create_time) {
         const d = new Date(msg.create_time * 1e3);
@@ -523,6 +542,164 @@
       model: json.default_model_slug || null,
       messages
     });
+  }
+
+  // src/adapters/turbo.js
+  var ENQUEUE = "streamController.enqueue(";
+  function payloadFromScript(text) {
+    if (!text || text.indexOf(ENQUEUE) < 0) return "";
+    const out = [];
+    let i = 0;
+    while (true) {
+      const at = text.indexOf(ENQUEUE, i);
+      if (at < 0) break;
+      const q = text.indexOf('"', at);
+      if (q < 0) break;
+      let j = q + 1;
+      while (j < text.length) {
+        const c = text.charAt(j);
+        if (c === "\\") {
+          j += 2;
+          continue;
+        }
+        if (c === '"') break;
+        j += 1;
+      }
+      const literal = text.slice(q, j + 1);
+      try {
+        out.push(JSON.parse(literal));
+      } catch {
+      }
+      i = j + 1;
+    }
+    return out.join("");
+  }
+  function payloadFromDocument(doc) {
+    const scripts = Array.from((doc || document).querySelectorAll("script"));
+    for (const s of scripts) {
+      const t = s.textContent || "";
+      if (t.indexOf(ENQUEUE) < 0) continue;
+      const p = payloadFromScript(t);
+      if (p) return p;
+    }
+    return "";
+  }
+  function parseFirstValue(raw) {
+    const start = raw.search(/[\[{]/);
+    if (start < 0) return null;
+    let depth = 0, inStr = false, esc = false;
+    for (let i = start; i < raw.length; i += 1) {
+      const c = raw.charAt(i);
+      if (inStr) {
+        if (esc) {
+          esc = false;
+          continue;
+        }
+        if (c === "\\") {
+          esc = true;
+          continue;
+        }
+        if (c === '"') inStr = false;
+        continue;
+      }
+      if (c === '"') {
+        inStr = true;
+        continue;
+      }
+      if (c === "[" || c === "{") depth += 1;
+      else if (c === "]" || c === "}") {
+        depth -= 1;
+        if (depth === 0) return JSON.parse(raw.slice(start, i + 1));
+      }
+    }
+    return null;
+  }
+  function decodeFlat(arr) {
+    const memo = /* @__PURE__ */ new Map();
+    const resolve = (i) => {
+      if (typeof i !== "number" || Number.isNaN(i)) return i;
+      if (i < 0) return null;
+      if (memo.has(i)) return memo.get(i);
+      const v = arr[i];
+      if (v === null || typeof v === "string" || typeof v === "boolean") return v;
+      if (Array.isArray(v)) {
+        const out = [];
+        memo.set(i, out);
+        for (const x of v) out.push(typeof x === "number" ? resolve(x) : x);
+        return out;
+      }
+      if (typeof v === "object") {
+        const out = {};
+        memo.set(i, out);
+        for (const k of Object.keys(v)) {
+          const key = k.charAt(0) === "_" ? resolve(parseInt(k.slice(1), 10)) : k;
+          const val = v[k];
+          out[key] = typeof val === "number" ? resolve(val) : val;
+        }
+        return out;
+      }
+      return v;
+    };
+    return resolve(0);
+  }
+  function loaderDataFromPayload(payload) {
+    if (!payload) return null;
+    const arr = parseFirstValue(payload);
+    if (!Array.isArray(arr)) return null;
+    const root = decodeFlat(arr);
+    return root && root.loaderData ? root.loaderData : null;
+  }
+  function loadLoaderData(text) {
+    const payload = payloadFromScript(text);
+    return payload ? loaderDataFromPayload(payload) : null;
+  }
+
+  // src/adapters/chatgpt-share.js
+  function isSharePath(pathname) {
+    return String(pathname || "").indexOf("/share/") === 0;
+  }
+  function shareId(pathname) {
+    const parts = String(pathname || "").split("/").filter(Boolean);
+    const i = parts.indexOf("share");
+    return i >= 0 && parts[i + 1] ? parts[i + 1] : null;
+  }
+  function pickShareData(ld) {
+    if (!ld) return null;
+    const key = Object.keys(ld).find((k) => k.indexOf("share") >= 0);
+    if (!key) return null;
+    const sr = (ld[key] || {}).serverResponse || {};
+    return sr.data || null;
+  }
+  async function extractShare(doc = document) {
+    const id = shareId(location.pathname);
+    if (!id) return { ir: null, probe: { via: "share-no-id" } };
+    try {
+      const r = await fetch("/backend-api/share/" + encodeURIComponent(id), {
+        credentials: "include",
+        headers: { accept: "application/json" }
+      });
+      if (r.ok) {
+        const data2 = await r.json();
+        if (data2 && data2.mapping) {
+          const ir2 = jsonToIR(data2, location.href);
+          if (ir2.messages.length) {
+            return { ir: ir2, probe: { via: "share-api", messages: ir2.messages.length, nodes: Object.keys(data2.mapping).length } };
+          }
+        }
+      }
+    } catch {
+    }
+    let data = pickShareData(loaderDataFromPayload(payloadFromDocument(doc)));
+    if (!data) {
+      try {
+        const res = await fetch(location.href, { credentials: "include", headers: { accept: "text/html" } });
+        data = pickShareData(loadLoaderData(await res.text()));
+      } catch {
+      }
+    }
+    if (!data) return { ir: null, probe: { via: "share-decode-failed" } };
+    const ir = jsonToIR(data, location.href);
+    return { ir, probe: { via: "share-stream", messages: ir.messages.length, nodes: Object.keys(data.mapping || {}).length } };
   }
 
   // src/adapters/chatgpt.js
@@ -578,6 +755,14 @@
     };
   }
   async function extractAsync(doc = document, opts = {}) {
+    if (isSharePath(location.pathname)) {
+      const share = await extractShare(doc);
+      if (share.ir && share.ir.messages.length) return share;
+      const dom2 = extract(doc);
+      dom2.probe.via = "dom/share";
+      dom2.probe.share = share.probe;
+      return dom2;
+    }
     const cid = conversationId(location);
     if (cid && !opts.domOnly) {
       const api = await fetchConversation(cid);
@@ -769,10 +954,11 @@
   }
 
   // src/render/html.js
+  var APP_NAME = "ChatPager";
   function toolbarHtml() {
     return `
 <div class="toolbar" id="toolbar">
-  <strong>ChatExport</strong>
+  <strong>${APP_NAME}</strong>
   <label>\u9884\u8BBE
     <select id="c-preset">
       <option value="phone">\u624B\u673A\u9605\u8BFB</option>
@@ -1196,7 +1382,7 @@ ${toolbarHtml()}
 
   // src/shell/userscript.js
   var NAME = "ChatPager";
-  var VERSION = "0.3.1";
+  var VERSION = "0.4.0";
   var NL = String.fromCharCode(10);
   async function extract4(adapter, doc) {
     if (typeof adapter.extractAsync === "function") return adapter.extractAsync(doc);

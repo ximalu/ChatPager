@@ -69,9 +69,15 @@ export function jsonToIR(json, url) {
     const msg = node && node.message;
     if (!msg || !msg.author) continue;
     const role = msg.author.role;
-    if (role !== 'user' && role !== 'assistant' && role !== 'system') continue;
+    // 只保留人对助手的内容；system/tool 是平台内部消息，打印出来只会干扰阅读
+    if (role !== 'user' && role !== 'assistant') continue;
     const blocks = contentToBlocks(msg.content || {});
     if (!blocks.length) continue;
+    const flat = blocks.map((b) => (b.text || b.code || (b.items || []).join(' ')) + '').join(' ').trim().toLowerCase();
+    // 平台噪音：分享页/新会话会塞这种占位消息，不该出现在导出文件里
+    if (flat === 'original custom instructions no longer available') continue;
+    if (flat.indexOf('this is a copy of a shared chatgpt chat') === 0) continue;
+    if (flat === 'new chat') continue;
     const out = { role: role === 'system' ? 'system' : role, blocks };
     if (msg.create_time) {
       const d = new Date(msg.create_time * 1000);

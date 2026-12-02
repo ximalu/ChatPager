@@ -1,10 +1,12 @@
 // IR → 自包含打印页面。CSS/JS 由调用方传（Node 读文件，扩展里 fetch 资产）。
 import { escapeHtml } from '../core/text.js';
 
+const APP_NAME = 'ChatPager';
+
 export function toolbarHtml() {
   return `
 <div class="toolbar" id="toolbar">
-  <strong>ChatExport</strong>
+  <strong>${APP_NAME}</strong>
   <label>预设
     <select id="c-preset">
       <option value="phone">手机阅读</option>

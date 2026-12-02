@@ -52,8 +52,23 @@ function isSepRow(line) {
 
 const IMG_PREFIX = '![';
 
+/** 模型输出里会有 <AsyncImage query="..." /> 这种组件标记，分享页里图也拿不到，
+ *  换成一句提示，不要让它以原始标签污染正文。 */
+function stripWidgets(src) {
+  let out = '';
+  let i = 0;
+  while (i < src.length) {
+    const at = src.indexOf('<AsyncImage', i);
+    if (at < 0) { out += src.slice(i); break; }
+    out += src.slice(i, at) + '（图片）';
+    const end = src.indexOf('>', at);
+    i = end < 0 ? src.length : end + 1;
+  }
+  return out;
+}
+
 export function md2blocks(md) {
-  const lines = String(md == null ? '' : md).split('\n');
+  const lines = stripWidgets(String(md == null ? '' : md)).split('\n');
   const blocks = [];
   let i = 0;
 

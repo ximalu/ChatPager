@@ -9,6 +9,7 @@ import { htmlToBlocks } from '../core/html2blocks.js';
 import { createIR } from '../core/ir.js';
 import { nodeToText } from '../core/text.js';
 import { conversationId, fetchConversation, jsonToIR } from './chatgpt-api.js';
+import { isSharePath, extractShare } from './chatgpt-share.js';
 
 export const meta = {
   id: 'chatgpt',
@@ -67,6 +68,15 @@ export function extract(doc = document) {
 
 /** 接口优先、DOM 兜底。返回的 probe.via 会告诉 UI 走的是哪条路 */
 export async function extractAsync(doc = document, opts = {}) {
+  // 分享页优先：免登录就能拿到完整会话
+  if (isSharePath(location.pathname)) {
+    const share = await extractShare(doc);
+    if (share.ir && share.ir.messages.length) return share;
+    const dom = extract(doc);
+    dom.probe.via = 'dom/share';
+    dom.probe.share = share.probe;
+    return dom;
+  }
   const cid = conversationId(location);
   if (cid && !opts.domOnly) {
     const api = await fetchConversation(cid);

@@ -96,4 +96,6 @@ MIT。随便用，注明出处即可。
 - M1.5：智能分页（实测 12 对短问答 12 → 5 页）；A3 双栏标题移出 multicol 容器
 - M2：用户脚本壳（Shadow DOM 悬浮入口 → 新标签工作台）、图片内联（GM 跨域抓取 + 降采样）
 - M2.5：真机首轮探测全 0 → 加「接口优先」提取（`/backend-api/conversation/<id>`）与页面诊断
+- M2.6：分享页支持——`/backend-api/share/<id>` 免登录 JSON（首选）+ React Router 流式负载解码（兜底）；
+  过滤平台噪音消息与 `<AsyncImage>` 组件标签
 - 修：行内解析无限递归、虚拟列表截断重复、代码块工具条被当正文、`window.open(blob:)` 被拦
