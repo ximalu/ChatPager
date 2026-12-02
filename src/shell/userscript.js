@@ -7,7 +7,7 @@ import { mountFab } from './fab.js';
 import { PRINT_CSS, PRINT_JS } from 'virtual:print-assets';
 
 const NAME = 'ChatPager';
-const VERSION = '0.3.0';
+const VERSION = '0.3.1';
 const NL = String.fromCharCode(10);
 
 async function extract(adapter, doc) {

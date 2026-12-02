@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatPager
 // @namespace    chatexport.local
-// @version      0.3.0
+// @version      0.3.1
 // @description  导出 AI 对话为可排版的打印页（PDF / HTML / MD）— 全程本地
 // @author       ximalu
 // @match        https://chatgpt.com/*
@@ -11,6 +11,9 @@
 // @match        https://x.com/i/grok*
 // @grant        GM.xmlHttpRequest
 // @connect      *
+// @updateURL    https://raw.githubusercontent.com/ximalu/ChatPager/main/chatexport.user.js
+// @downloadURL  https://raw.githubusercontent.com/ximalu/ChatPager/main/chatexport.user.js
+// @run-at       document-idle
 
 // @noframes
 // ==/UserScript==
@@ -1193,7 +1196,7 @@ ${toolbarHtml()}
 
   // src/shell/userscript.js
   var NAME = "ChatPager";
-  var VERSION = "0.3.0";
+  var VERSION = "0.3.1";
   var NL = String.fromCharCode(10);
   async function extract4(adapter, doc) {
     if (typeof adapter.extractAsync === "function") return adapter.extractAsync(doc);

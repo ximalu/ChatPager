@@ -1,6 +1,6 @@
 {
   "name": "chatexport",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "description": "AI chat export: extract to IR, render to print-ready HTML/PDF, MD, DOCX — fully local",

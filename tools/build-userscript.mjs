@@ -18,6 +18,9 @@ const banner = `// ==UserScript==
 // @match        https://x.com/i/grok*
 // @grant        GM.xmlHttpRequest
 // @connect      *
+// @updateURL    https://raw.githubusercontent.com/ximalu/ChatPager/main/chatexport.user.js
+// @downloadURL  https://raw.githubusercontent.com/ximalu/ChatPager/main/chatexport.user.js
+// @run-at       document-idle
 
 // @noframes
 // ==/UserScript==`;
