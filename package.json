@@ -1,0 +1,16 @@
+{
+  "name": "chatexport",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "AI chat export: extract to IR, render to print-ready HTML/PDF, MD, DOCX — fully local",
+  "scripts": {
+    "test": "node --test 'test/**/*.test.js'",
+    "render": "node tools/render.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "jsdom": "^26.0.0",
+    "playwright": "^1.65.2"
+  }
+}

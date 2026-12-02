@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>Gemini - 排程表怎么核对</title></head>
+<body>
+<main>
+  <div class="conversation-container">
+    <user-query>
+      <div class="query-text"><p>排程表里 S04 后轮的数量和工艺卡对不上，先查哪边？</p></div>
+    </user-query>
+    <model-response>
+      <message-content>
+        <div class="markdown">
+          <h2>先查工艺卡</h2>
+          <p>排程表是从工艺卡派生出来的，反过来查会把错当成基准。</p>
+          <ol><li>对工艺卡的版本号与生效日期</li><li>对数量与型号后缀</li><li>最后对排程的起始时间</li></ol>
+          <pre><code class="language-sql">SELECT model, qty FROM process_card WHERE line = 'S04' AND valid_from &lt;= now() ORDER BY valid_from DESC LIMIT 1;</code></pre>
+          <table>
+            <thead><tr><th>字段</th><th>工艺卡</th><th>排程表</th></tr></thead>
+            <tbody>
+              <tr><td>数量</td><td>120</td><td>118</td></tr>
+              <tr><td>版本</td><td>v3.2</td><td>v3.1</td></tr>
+            </tbody>
+          </table>
+          <p><strong>结论</strong>：排程表用了旧版工艺卡，重跑一次导出即可。</p>
+        </div>
+      </message-content>
+    </model-response>
+    <user-query><div class="query-text"><p>重跑会不会影响已经下发的工单？</p></div></user-query>
+    <model-response>
+      <message-content><div class="markdown"><p>不会：已下发工单附带的是下发时的工艺卡快照，重跑只影响未下发的。</p></div></message-content>
+    </model-response>
+  </div>
+</main>
+<div class="conversation-title">排程表怎么核对</div>
+</body>
+</html>

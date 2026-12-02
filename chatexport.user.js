@@ -1,0 +1,1289 @@
+// ==UserScript==
+// @name         ChatPager
+// @namespace    chatexport.local
+// @version      0.3.0
+// @description  导出 AI 对话为可排版的打印页（PDF / HTML / MD）— 全程本地
+// @author       ximalu
+// @match        https://chatgpt.com/*
+// @match        https://chat.openai.com/*
+// @match        https://gemini.google.com/*
+// @match        https://grok.com/*
+// @match        https://x.com/i/grok*
+// @grant        GM.xmlHttpRequest
+// @connect      *
+
+// @noframes
+// ==/UserScript==
+(() => {
+  var __defProp = Object.defineProperty;
+  var __export = (target, all) => {
+    for (var name in all)
+      __defProp(target, name, { get: all[name], enumerable: true });
+  };
+
+  // src/adapters/chatgpt.js
+  var chatgpt_exports = {};
+  __export(chatgpt_exports, {
+    diagnose: () => diagnose,
+    extract: () => extract,
+    extractAsync: () => extractAsync,
+    meta: () => meta
+  });
+
+  // src/core/text.js
+  var ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, (c) => ESC[c]);
+  }
+  function inlineToMd(node) {
+    const render = (n) => {
+      if (!n) return "";
+      if (n.nodeType === 3) return (n.nodeValue || "").replace(/\s+/g, " ");
+      if (n.nodeType !== 1) return "";
+      const tag = (n.tagName || "").toLowerCase();
+      if (tag === "br") return "\n";
+      if (tag === "script" || tag === "style" || tag === "button" || tag === "svg" || tag === "noscript") return "";
+      if (tag === "img") {
+        const a = n.getAttribute("alt");
+        return a && !/^image$/i.test(a) ? a : "";
+      }
+      if (tag === "code" && n.parentElement && n.parentElement.tagName.toLowerCase() !== "pre") {
+        return "`" + n.textContent.split("`").join(String.fromCharCode(92) + "`") + "`";
+      }
+      const inner = Array.from(n.childNodes).map(render).join("");
+      if (tag === "strong" || tag === "b") return inner.trim() ? "**" + inner.trim() + "**" : inner;
+      if (tag === "em" || tag === "i") return inner.trim() ? "*" + inner.trim() + "*" : inner;
+      if (tag === "a") {
+        const t = inner.trim();
+        const href = n.getAttribute("href") || "";
+        if (t && /^https?:/.test(href)) return "[" + t + "](" + href + ")";
+        return t;
+      }
+      return inner;
+    };
+    return render(node).replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+  function nodeToText(node) {
+    if (!node) return "";
+    return (node.textContent || "").replace(/\s+/g, " ").trim();
+  }
+
+  // src/core/html2blocks.js
+  var SKIP_TAGS = /* @__PURE__ */ new Set(["script", "style", "noscript", "button", "svg", "nav", "form", "template", "iframe"]);
+  var CONTAINER_TAGS = /* @__PURE__ */ new Set(["div", "section", "article", "main", "details", "li", "td", "header"]);
+  var AVATAR_HINT = /avatar|profile|icon|emoji|logo|badge|favicon/i;
+  function isUiImage(img) {
+    const w = parseInt(img.getAttribute("width") || "0", 10);
+    const h = parseInt(img.getAttribute("height") || "0", 10);
+    if (w && h && w <= 64 && h <= 64) return true;
+    const cls = img.className || "";
+    const src = img.getAttribute("src") || "";
+    if (AVATAR_HINT.test(cls) || AVATAR_HINT.test(img.getAttribute("alt") || "")) return true;
+    if (/\/avatar|profile_images|emoji|sprite/i.test(src)) return true;
+    return false;
+  }
+  function imageBlock(img, captionEl) {
+    return {
+      type: "image",
+      src: img.currentSrc || img.getAttribute("src") || "",
+      alt: (img.getAttribute("alt") || "").trim(),
+      caption: captionEl ? inlineToMd(captionEl) : ""
+    };
+  }
+  function detectLang(pre, codeEl) {
+    const cls = codeEl && codeEl.className || pre.className || "";
+    const m = /(?:language-|lang-|highlight-source-)([a-z0-9+#]+)/i.exec(cls);
+    if (m) return m[1].toLowerCase();
+    const label = pre.querySelector('[class*="header"],[class*="label"],[class*="lang"]');
+    const t = label ? nodeToText(label) : "";
+    if (/^[a-z0-9+#]{2,12}$/i.test(t)) return t.toLowerCase();
+    return "";
+  }
+  function tableBlock(table) {
+    const headRow = table.querySelector("thead tr") || table.querySelector("tr");
+    const headers = headRow ? Array.from(headRow.children).map((c) => inlineToMd(c)) : [];
+    const bodyRows = Array.from(table.querySelectorAll("tbody tr"));
+    const rows = (bodyRows.length ? bodyRows : Array.from(table.querySelectorAll("tr")).slice(1)).map((tr) => Array.from(tr.children).map((c) => inlineToMd(c)));
+    return { type: "table", headers, rows };
+  }
+  function mathBlock(el) {
+    const ann = el.querySelector('annotation[encoding="application/x-tex"]');
+    const tex = ann ? ann.textContent : nodeToText(el);
+    return { type: "math", text: tex.trim() };
+  }
+  function hasBlockChild(el) {
+    return Array.from(el.children).some((c) => {
+      const t = c.tagName.toLowerCase();
+      return !SKIP_TAGS.has(t) && !["span", "a", "strong", "b", "em", "i", "code", "br", "img"].includes(t);
+    });
+  }
+  function collectInlineImages(el, out) {
+    for (const img of Array.from(el.querySelectorAll("img"))) {
+      if (!isUiImage(img)) out.push(imageBlock(img));
+    }
+  }
+  function walk(node, out, stats, opts) {
+    for (const child of Array.from(node.children || [])) {
+      const tag = child.tagName.toLowerCase();
+      if (SKIP_TAGS.has(tag)) continue;
+      if (child.getAttribute && child.getAttribute("aria-hidden") === "true") continue;
+      if (child.className && typeof child.className === "string" && /(^|\s)(sr-only|visually-hidden)(\s|$)/.test(child.className)) continue;
+      if (child.querySelector && child.querySelector("button") && !child.querySelector("p,ul,ol,pre,table,h1,h2,h3,h4,blockquote")) continue;
+      if (child.classList && (child.classList.contains("katex-display") || child.classList.contains("katex"))) {
+        if (!child.closest(".katex-display") || child.classList.contains("katex-display")) {
+          out.push(mathBlock(child));
+          stats.mathCount++;
+        }
+        continue;
+      }
+      const m = /^h([1-6])$/.exec(tag);
+      if (m) {
+        const text = inlineToMd(child);
+        if (text) out.push({ type: "h" + m[1], text });
+        continue;
+      }
+      if (tag === "p") {
+        const text = inlineToMd(child);
+        if (text) out.push({ type: "p", text });
+        collectInlineImages(child, out);
+        continue;
+      }
+      if (tag === "ul" || tag === "ol") {
+        const items = Array.from(child.children).filter((li) => li.tagName.toLowerCase() === "li").map((li) => inlineToMd(li)).filter(Boolean);
+        if (items.length) out.push({ type: tag, items });
+        for (const pre of Array.from(child.querySelectorAll("pre"))) {
+          out.push({ type: "code", lang: detectLang(pre, pre.querySelector("code")), code: (pre.querySelector("code") || pre).textContent.replace(/\n+$/, "") });
+          stats.codeCount++;
+        }
+        continue;
+      }
+      if (tag === "pre") {
+        const codeEl = child.querySelector("code") || child;
+        out.push({ type: "code", lang: detectLang(child, codeEl), code: codeEl.textContent.replace(/\n+$/, "") });
+        stats.codeCount++;
+        continue;
+      }
+      if (tag === "table") {
+        const tb = tableBlock(child);
+        if (tb.rows.length || tb.headers.length) out.push(tb);
+        stats.tableCount++;
+        continue;
+      }
+      if (tag === "blockquote") {
+        const text = inlineToMd(child);
+        if (text) out.push({ type: "quote", text });
+        continue;
+      }
+      if (tag === "figure") {
+        const img = child.querySelector("img");
+        if (img && !isUiImage(img)) {
+          out.push(imageBlock(img, child.querySelector("figcaption")));
+          stats.imgCount++;
+        } else {
+          walk(child, out, stats, opts);
+        }
+        continue;
+      }
+      if (tag === "img") {
+        if (!isUiImage(child)) {
+          out.push(imageBlock(child));
+          stats.imgCount++;
+        }
+        continue;
+      }
+      if (tag === "hr") {
+        out.push({ type: "hr" });
+        continue;
+      }
+      if (tag === "math") {
+        out.push(mathBlock(child));
+        stats.mathCount++;
+        continue;
+      }
+      if (tag === "dl") {
+        const parts = [];
+        Array.from(child.children).forEach((n) => {
+          const t = nodeToText(n);
+          if (t) parts.push(n.tagName.toLowerCase() === "dt" ? "**" + t + "**" : t);
+        });
+        if (parts.length) out.push({ type: "p", text: parts.join("\uFF1A") });
+        continue;
+      }
+      if (CONTAINER_TAGS.has(tag) || !["span", "a", "strong", "b", "em", "i", "code", "br"].includes(tag)) {
+        if (hasBlockChild(child)) {
+          walk(child, out, stats, opts);
+        } else {
+          const text = inlineToMd(child);
+          if (text) out.push({ type: "p", text });
+          collectInlineImages(child, out);
+        }
+        continue;
+      }
+      const inline = inlineToMd(child);
+      if (inline) out.push({ type: "p", text: inline });
+    }
+  }
+  function htmlToBlocks(root, opts = {}) {
+    const blocks = [];
+    const stats = { imgCount: 0, mathCount: 0, tableCount: 0, codeCount: 0 };
+    if (!root) return { blocks, stats };
+    walk(root, blocks, stats, opts);
+    return { blocks, stats };
+  }
+
+  // src/core/ir.js
+  var ROLES = /* @__PURE__ */ new Set(["user", "assistant", "system", "tool"]);
+  function createIR({ platform, url = "", title = "", model = null, exportedAt = null, messages = [] }) {
+    const ts = exportedAt || (/* @__PURE__ */ new Date()).toISOString().replace("T", " ").slice(0, 19);
+    return normalize({
+      meta: { version: 1, platform, url, title: title || "\u672A\u547D\u540D\u5BF9\u8BDD", model, exportedAt: ts },
+      messages
+    });
+  }
+  function messageKey(m) {
+    const t = blocksText(m.blocks);
+    return m.role + "|" + t.slice(0, 160) + "|" + t.slice(-80) + "|" + t.length;
+  }
+  function blocksText(blocks = []) {
+    const parts = [];
+    for (const b of blocks) {
+      switch (b.type) {
+        case "code":
+          parts.push(b.code);
+          break;
+        case "table":
+          parts.push((b.headers || []).join(" ") + (b.rows || []).map((r) => r.join(" ")).join(" "));
+          break;
+        case "ul":
+        case "ol":
+          parts.push((b.items || []).join(" "));
+          break;
+        case "image":
+          parts.push("[" + (b.alt || "image") + "]");
+          break;
+        default:
+          parts.push(b.text || "");
+      }
+    }
+    return parts.join("\n").replace(/\s+/g, " ").trim();
+  }
+  function normalize(ir) {
+    const out = { meta: { ...ir.meta }, messages: [] };
+    const seenKeys = [];
+    for (const m of ir.messages || []) {
+      if (!m || !Array.isArray(m.blocks)) continue;
+      const role = ROLES.has(m.role) ? m.role : "assistant";
+      const blocks = m.blocks.filter((b) => b && b.type);
+      if (!blocks.length) continue;
+      if (!blocksText(blocks) && !blocks.some((b) => b.type === "image")) continue;
+      const msg = { role, blocks };
+      if (m.ts) msg.ts = m.ts;
+      if (m.model) msg.model = m.model;
+      const key = messageKey(msg);
+      if (seenKeys.slice(-4).includes(key)) continue;
+      const prev = out.messages[out.messages.length - 1];
+      if (prev && prev.role === role) {
+        const a = blocksText(prev.blocks);
+        const b = blocksText(msg.blocks);
+        if (b.length > a.length ? b.startsWith(a.slice(0, 120)) : a.startsWith(b.slice(0, 120))) {
+          if (b.length > a.length) out.messages[out.messages.length - 1] = msg;
+          seenKeys.push(key);
+          continue;
+        }
+      }
+      seenKeys.push(key);
+      out.messages.push(msg);
+    }
+    out.meta.count = out.messages.length;
+    return out;
+  }
+
+  // src/core/md2blocks.js
+  var isDigit = (c) => c >= "0" && c <= "9";
+  function headingLevel(line) {
+    let n = 0;
+    while (n < line.length && line.charAt(n) === "#") n += 1;
+    if (n < 1 || n > 6) return 0;
+    const rest = line.slice(n);
+    if (rest && rest.charAt(0) !== " ") return 0;
+    return n;
+  }
+  function isBullet(line) {
+    const t = line.replace(/^\s+/, "");
+    return t.slice(0, 2) === "- " || t.slice(0, 2) === "* " || t.slice(0, 2) === "+ ";
+  }
+  function orderedHead(line) {
+    const t = line.replace(/^\s+/, "");
+    let i = 0;
+    while (i < t.length && isDigit(t.charAt(i))) i += 1;
+    if (i === 0) return null;
+    if (t.charAt(i) !== "." && t.charAt(i) !== ")") return null;
+    if (t.charAt(i + 1) !== " ") return null;
+    return i + 2;
+  }
+  function splitRow(line) {
+    let s = line.trim();
+    if (s.charAt(0) === "|") s = s.slice(1);
+    if (s.charAt(s.length - 1) === "|") s = s.slice(0, -1);
+    return s.split("|").map((c) => c.trim());
+  }
+  function isSepRow(line) {
+    const t = line.trim();
+    if (t.indexOf("-") < 0 || t.indexOf("|") < 0) return false;
+    for (const c of t) {
+      if (c !== "|" && c !== "-" && c !== ":" && c !== " ") return false;
+    }
+    return true;
+  }
+  var IMG_PREFIX = "![";
+  function md2blocks(md) {
+    const lines = String(md == null ? "" : md).split("\n");
+    const blocks = [];
+    let i = 0;
+    const pushP = (buf) => {
+      const text = buf.join("\n").trim();
+      if (text) blocks.push({ type: "p", text });
+    };
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      if (!trimmed) {
+        i += 1;
+        continue;
+      }
+      if (trimmed.slice(0, 3) === "```") {
+        const lang = trimmed.slice(3).trim();
+        const buf2 = [];
+        i += 1;
+        while (i < lines.length && lines[i].trim().slice(0, 3) !== "```") {
+          buf2.push(lines[i]);
+          i += 1;
+        }
+        i += 1;
+        blocks.push({ type: "code", lang, code: buf2.join("\n") });
+        continue;
+      }
+      const hl = headingLevel(trimmed);
+      if (hl) {
+        const level = hl <= 2 ? 2 : hl === 3 ? 3 : 4;
+        blocks.push({ type: "h" + level, text: trimmed.slice(hl).trim() });
+        i += 1;
+        continue;
+      }
+      if (trimmed.charAt(0) === "|" && i + 1 < lines.length && isSepRow(lines[i + 1])) {
+        const headers = splitRow(lines[i]);
+        const rows = [];
+        i += 2;
+        while (i < lines.length && lines[i].trim().charAt(0) === "|") {
+          rows.push(splitRow(lines[i]));
+          i += 1;
+        }
+        blocks.push({ type: "table", headers, rows });
+        continue;
+      }
+      if (trimmed.charAt(0) === ">") {
+        const buf2 = [];
+        while (i < lines.length && lines[i].trim().charAt(0) === ">") {
+          buf2.push(lines[i].trim().slice(1).trim());
+          i += 1;
+        }
+        blocks.push({ type: "quote", text: buf2.join("\n") });
+        continue;
+      }
+      if (isBullet(line)) {
+        const items = [];
+        while (i < lines.length && isBullet(lines[i])) {
+          items.push(lines[i].replace(/^\s+/, "").slice(2).trim());
+          i += 1;
+        }
+        blocks.push({ type: "ul", items });
+        continue;
+      }
+      if (orderedHead(line)) {
+        const items = [];
+        while (i < lines.length && orderedHead(lines[i])) {
+          items.push(lines[i].replace(/^\s+/, "").slice(orderedHead(lines[i])).trim());
+          i += 1;
+        }
+        blocks.push({ type: "ol", items });
+        continue;
+      }
+      if (trimmed.slice(0, 2) === IMG_PREFIX) {
+        const close = trimmed.indexOf("](");
+        if (close > 0) {
+          const alt = trimmed.slice(2, close);
+          const end = trimmed.indexOf(")", close);
+          const src = end > 0 ? trimmed.slice(close + 2, end) : "";
+          blocks.push({ type: "image", src, alt, caption: "" });
+          i += 1;
+          continue;
+        }
+      }
+      if (trimmed === "---" || trimmed === "***") {
+        blocks.push({ type: "hr" });
+        i += 1;
+        continue;
+      }
+      const buf = [];
+      while (i < lines.length) {
+        const l = lines[i];
+        const t = l.trim();
+        if (!t) break;
+        if (t.slice(0, 3) === "```") break;
+        if (headingLevel(t) || isBullet(l) || orderedHead(l) || t.charAt(0) === "|" || t.charAt(0) === ">") break;
+        buf.push(l);
+        i += 1;
+      }
+      pushP(buf);
+    }
+    return blocks;
+  }
+
+  // src/adapters/chatgpt-api.js
+  function conversationId(loc = location) {
+    const parts = (loc.pathname || "").split("/").filter(Boolean);
+    const i = parts.indexOf("c");
+    return i >= 0 && parts[i + 1] ? parts[i + 1] : null;
+  }
+  async function fetchConversation(cid, base = "") {
+    try {
+      const r = await fetch(base + "/backend-api/conversation/" + encodeURIComponent(cid), {
+        credentials: "include",
+        headers: { accept: "*/*" }
+      });
+      if (!r.ok) return { error: "HTTP " + r.status };
+      const json = await r.json();
+      if (!json || !json.mapping) return { error: "no mapping" };
+      return { json };
+    } catch (e) {
+      return { error: String(e && e.message ? e.message : e) };
+    }
+  }
+  function contentToBlocks(content) {
+    const type = content.content_type;
+    const parts = content.parts || [];
+    if (type === "code") {
+      const code = typeof parts[0] === "string" ? parts[0] : "";
+      return [{ type: "code", lang: content.language || "", code }];
+    }
+    if (type === "text") {
+      return md2blocks(typeof parts[0] === "string" ? parts[0] : "");
+    }
+    if (type === "multimodal_text") {
+      const blocks = [];
+      let images = 0;
+      for (const p of parts) {
+        if (typeof p === "string") {
+          blocks.push(...md2blocks(p));
+          continue;
+        }
+        if (p && p.content_type === "image_asset_pointer") images += 1;
+      }
+      if (images) blocks.push({ type: "note", text: "\uFF08\u672C\u6D88\u606F\u542B " + images + " \u5F20\u56FE\u7247\uFF0C\u63A5\u53E3\u6A21\u5F0F\u6682\u672A\u89E3\u6790\uFF09" });
+      return blocks;
+    }
+    if (type === "thoughts" || type === "reasoning_recap") return [];
+    if (typeof parts[0] === "string") return md2blocks(parts[0]);
+    return [];
+  }
+  function jsonToIR(json, url) {
+    const mapping = json.mapping || {};
+    let id = json.current_node || null;
+    const chain = [];
+    const seen = /* @__PURE__ */ new Set();
+    while (id && mapping[id] && !seen.has(id)) {
+      seen.add(id);
+      const node = mapping[id];
+      chain.push(node);
+      id = node.parent;
+    }
+    chain.reverse();
+    const messages = [];
+    for (const node of chain) {
+      const msg = node && node.message;
+      if (!msg || !msg.author) continue;
+      const role = msg.author.role;
+      if (role !== "user" && role !== "assistant" && role !== "system") continue;
+      const blocks = contentToBlocks(msg.content || {});
+      if (!blocks.length) continue;
+      const out = { role: role === "system" ? "system" : role, blocks };
+      if (msg.create_time) {
+        const d = new Date(msg.create_time * 1e3);
+        out.ts = String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+      }
+      messages.push(out);
+    }
+    return createIR({
+      platform: "ChatGPT",
+      url,
+      title: json.title || "",
+      model: json.default_model_slug || null,
+      messages
+    });
+  }
+
+  // src/adapters/chatgpt.js
+  var meta = {
+    id: "chatgpt",
+    label: "ChatGPT",
+    hosts: ["chatgpt.com", "chat.openai.com"]
+  };
+  var TIERS = {
+    roleAttr: "[data-message-author-role]",
+    turnTestId: '[data-testid^="conversation-turn"]',
+    article: "main article"
+  };
+  var BODY_SEL = [".markdown", '[class*="prose"]', "[data-message-id]"];
+  function extract(doc = document) {
+    const probe = {};
+    for (const [k, sel] of Object.entries(TIERS)) probe[k] = doc.querySelectorAll(sel).length;
+    let items = Array.from(doc.querySelectorAll(TIERS.roleAttr)).map((el) => ({
+      el,
+      role: el.getAttribute("data-message-author-role") === "user" ? "user" : "assistant"
+    }));
+    if (!items.length) {
+      items = Array.from(doc.querySelectorAll(TIERS.turnTestId)).map((turn) => {
+        const inner = turn.querySelector("[data-message-author-role]");
+        const role = inner && inner.getAttribute("data-message-author-role") === "user" ? "user" : turn.querySelector('[data-message-author-role="user"]') ? "user" : "assistant";
+        return { el: inner || turn, role };
+      });
+    }
+    if (!items.length) {
+      items = Array.from(doc.querySelectorAll(TIERS.article)).map((a) => ({
+        el: a,
+        role: a.querySelector('[data-message-author-role="user"]') ? "user" : "assistant"
+      }));
+    }
+    const messages = [];
+    for (const it of items) {
+      let body = null;
+      for (const sel of BODY_SEL) {
+        body = it.el.querySelector(sel);
+        if (body) break;
+      }
+      const root = body || it.el;
+      const { blocks } = htmlToBlocks(root);
+      if (!blocks.length) continue;
+      messages.push({ role: it.role, blocks });
+    }
+    const title = (doc.title || "").replace(/\s*[-–|]\s*ChatGPT.*$/i, "").trim();
+    const modelEl = doc.querySelector('[data-testid="model-switcher-dropdown-button"], [aria-label*="Model"]');
+    const model = modelEl ? nodeToText(modelEl).split("\n")[0] : null;
+    return {
+      ir: createIR({ platform: "ChatGPT", url: doc.location ? doc.location.href : "", title, model, messages }),
+      probe
+    };
+  }
+  async function extractAsync(doc = document, opts = {}) {
+    const cid = conversationId(location);
+    if (cid && !opts.domOnly) {
+      const api = await fetchConversation(cid);
+      if (api.json) {
+        const ir = jsonToIR(api.json, location.href);
+        if (ir.messages.length) return { ir, probe: { via: "api", cid, messages: ir.messages.length } };
+        const dom3 = extract(doc);
+        dom3.probe.via = "dom/api-empty";
+        dom3.probe.cid = cid;
+        return dom3;
+      }
+      const dom2 = extract(doc);
+      dom2.probe.via = "dom/api-failed";
+      dom2.probe.apiError = api.error;
+      dom2.probe.cid = cid;
+      return dom2;
+    }
+    const dom = extract(doc);
+    dom.probe.via = cid ? "dom" : "dom/no-cid";
+    return dom;
+  }
+  function diagnose(doc = document) {
+    const counts = {};
+    for (const [k, sel] of Object.entries(TIERS)) {
+      try {
+        counts[k] = doc.querySelectorAll(sel).length;
+      } catch {
+        counts[k] = -1;
+      }
+    }
+    const hints = {
+      dataTestid: "[data-testid]",
+      classMessage: '[class*="message"]',
+      classTurn: '[class*="turn"]',
+      classMarkdown: '[class*="markdown"]',
+      classProse: '[class*="prose"]',
+      dataMsgId: "[data-message-id]",
+      anyArticle: "article",
+      anyShadowHost: "*"
+    };
+    const hintCounts = {};
+    for (const [k, sel] of Object.entries(hints)) {
+      if (k === "anyShadowHost") continue;
+      try {
+        hintCounts[k] = doc.querySelectorAll(sel).length;
+      } catch {
+        hintCounts[k] = -1;
+      }
+    }
+    const main = doc.querySelector("main") || doc.body;
+    const kids = main ? Array.prototype.slice.call(main.children, 0, 8).map((e) => {
+      const cls = typeof e.className === "string" ? e.className : "";
+      return e.tagName.toLowerCase() + (cls ? "." + cls.split(" ").slice(0, 3).join(".") : "");
+    }) : [];
+    const shadows = Array.prototype.slice.call(doc.querySelectorAll("*")).filter((e) => e.shadowRoot).length;
+    const text = main && main.innerText || "";
+    return {
+      url: location.href.slice(0, 120),
+      title: (doc.title || "").slice(0, 80),
+      cid: conversationId(location),
+      counts,
+      hints: hintCounts,
+      mainChildren: kids,
+      shadowRoots: shadows,
+      nodes: doc.querySelectorAll("*").length,
+      mainTextLen: text.length,
+      mainTextHead: text.slice(0, 100).split(String.fromCharCode(10)).join(" ")
+    };
+  }
+
+  // src/adapters/gemini.js
+  var gemini_exports = {};
+  __export(gemini_exports, {
+    extract: () => extract2,
+    meta: () => meta2
+  });
+  var meta2 = { id: "gemini", label: "Gemini", hosts: ["gemini.google.com"] };
+  var TIERS2 = {
+    customEls: "user-query, model-response",
+    containers: ".conversation-container > *",
+    turns: '[data-test-id="conversation-turn"], .conversation-turn'
+  };
+  function extract2(doc = document) {
+    const probe = {};
+    for (const [k, sel] of Object.entries(TIERS2)) probe[k] = doc.querySelectorAll(sel).length;
+    let turns = Array.from(doc.querySelectorAll(TIERS2.customEls));
+    if (!turns.length) turns = Array.from(doc.querySelectorAll(TIERS2.turns));
+    const messages = [];
+    for (const t of turns) {
+      const tag = (t.tagName || "").toLowerCase();
+      const role = tag === "user-query" || /user/i.test(t.getAttribute("class") || "") ? "user" : "assistant";
+      const body = role === "assistant" ? t.querySelector("message-content") || t.querySelector(".markdown, .model-response-text") || t : t.querySelector(".query-text, .user-query-text") || t;
+      const { blocks } = htmlToBlocks(body);
+      if (!blocks.length) continue;
+      messages.push({ role, blocks });
+    }
+    const titleEl = doc.querySelector('.conversation-title, [data-test-id="conversation-title"]');
+    const title = (titleEl ? nodeToText(titleEl) : "") || (doc.title || "").replace(/\s*[-–|]\s*Gemini.*$/i, "").trim();
+    const modelEl = doc.querySelector('bard-mode-switcher, [data-test-id="model-selector"]');
+    const model = modelEl ? nodeToText(modelEl).split("\n")[0] : null;
+    return {
+      ir: createIR({ platform: "Gemini", url: doc.location ? doc.location.href : "", title, model, messages }),
+      probe
+    };
+  }
+
+  // src/adapters/grok.js
+  var grok_exports = {};
+  __export(grok_exports, {
+    extract: () => extract3,
+    meta: () => meta3
+  });
+  var meta3 = { id: "grok", label: "Grok", hosts: ["grok.com", "x.com"] };
+  var USER_SEL = '[data-testid="user-message"]';
+  var ASSISTANT_SEL = '[data-testid="assistant-message"]';
+  var FLEX_SEL = '[class*="items-end"], [class*="items-start"]';
+  var BUBBLE_SEL = '.message-bubble, [class*="bubble"]';
+  var MARKDOWN_SEL = ".response-content-markdown, .markdown-content, .prose";
+  function geometryRole(el, doc) {
+    if (typeof el.getBoundingClientRect !== "function") return null;
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) return null;
+    const main = doc.querySelector("main") || doc.body;
+    if (!main) return null;
+    const mr = main.getBoundingClientRect();
+    const center = mr.left + mr.width / 2;
+    if (r.left > center + 30) return "user";
+    if (r.right < center - 30) return "assistant";
+    return null;
+  }
+  function extract3(doc = document) {
+    const probe = {
+      userTestId: doc.querySelectorAll(USER_SEL).length,
+      assistantTestId: doc.querySelectorAll(ASSISTANT_SEL).length,
+      flex: doc.querySelectorAll(FLEX_SEL).length,
+      bubble: doc.querySelectorAll(BUBBLE_SEL).length
+    };
+    let items = [];
+    if (probe.userTestId || probe.assistantTestId) {
+      items = [
+        ...Array.from(doc.querySelectorAll(USER_SEL)).map((el) => ({ el, role: "user" })),
+        ...Array.from(doc.querySelectorAll(ASSISTANT_SEL)).map((el) => ({ el, role: "assistant" }))
+      ].sort((a, b) => a.el.compareDocumentPosition(b.el) & 4 ? -1 : 1);
+    } else if (probe.flex) {
+      items = Array.from(doc.querySelectorAll(FLEX_SEL)).map((el) => ({
+        el,
+        role: /items-end/.test(el.className || "") ? "user" : "assistant"
+      }));
+    } else if (probe.bubble) {
+      items = Array.from(doc.querySelectorAll(`${BUBBLE_SEL}, ${MARKDOWN_SEL}`)).map((el) => ({
+        el,
+        role: el.matches(MARKDOWN_SEL) ? "assistant" : "user"
+      }));
+    } else {
+      const main = doc.querySelector("main") || doc.body;
+      items = main ? Array.from(main.querySelectorAll("div")).map((el) => ({ el, role: geometryRole(el, doc) })).filter((x) => x.role).slice(0, 200) : [];
+    }
+    const messages = [];
+    for (const it of items) {
+      const body = it.el.querySelector(MARKDOWN_SEL) || it.el;
+      const { blocks } = htmlToBlocks(body);
+      if (!blocks.length) continue;
+      const role = it.role || "assistant";
+      messages.push({ role, blocks });
+    }
+    const title = (doc.title || "").replace(/\s*[-–|]\s*(Grok|xAI).*$/i, "").trim();
+    const modelEl = doc.querySelector('[data-testid="model-selector"], [aria-label*="Model"]');
+    const model = modelEl ? nodeToText(modelEl).split("\n")[0] : null;
+    return {
+      ir: createIR({ platform: "Grok", url: doc.location ? doc.location.href : "", title, model, messages }),
+      probe
+    };
+  }
+
+  // src/adapters/index.js
+  var adapters = [chatgpt_exports, gemini_exports, grok_exports];
+  function hostMatches(host, pattern) {
+    return host === pattern || host.endsWith("." + pattern);
+  }
+  function findAdapter(loc) {
+    const host = (loc && loc.hostname || "").toLowerCase();
+    const path = (loc && loc.pathname || "").toLowerCase();
+    for (const a of adapters) {
+      if (!a.meta.hosts.some((h) => hostMatches(host, h))) continue;
+      if (a.meta.id === "grok" && host === "x.com" && !path.startsWith("/i/grok")) continue;
+      return a;
+    }
+    return null;
+  }
+
+  // src/render/html.js
+  function toolbarHtml() {
+    return `
+<div class="toolbar" id="toolbar">
+  <strong>ChatExport</strong>
+  <label>\u9884\u8BBE
+    <select id="c-preset">
+      <option value="phone">\u624B\u673A\u9605\u8BFB</option>
+      <option value="normal" selected>A4 \u5E38\u89C4</option>
+      <option value="large">A4 \u5927\u5B57</option>
+      <option value="a3">A3 \u53CC\u680F</option>
+    </select>
+  </label>
+  <label>\u7EB8\u5F20
+    <select id="c-paper"><option>A4</option><option>A3</option><option>Letter</option></select>
+  </label>
+  <label>\u5B57\u53F7 <input id="c-fs" type="range" min="13" max="22" step="0.5"><span class="val" id="v-fs"></span></label>
+  <label>\u884C\u8DDD <input id="c-lh" type="range" min="1.4" max="2" step="0.05"><span class="val" id="v-lh"></span></label>
+  <label>\u8FB9\u8DDD <input id="c-mg" type="range" min="8" max="30" step="1"><span class="val" id="v-mg"></span></label>
+  <label>\u56FE\u9AD8 <input id="c-imgmax" type="range" min="60" max="260" step="10"><span class="val" id="v-imgmax"></span></label>
+  <label>\u5206\u9875
+    <select id="c-mode">
+      <option value="none">\u8FDE\u7EED</option>
+      <option value="smart">\u667A\u80FD\uFF08\u6BCF\u95EE\u7B54\u4E0D\u62C6\u5206\uFF09</option>
+      <option value="always">\u6BCF\u9898\u65B0\u9875</option>
+    </select>
+  </label>
+  <label><input id="c-pnum" type="checkbox" checked> \u9875\u7801</label>
+  <label><input id="c-cols" type="checkbox"> \u53CC\u680F</label>
+  <button id="print">\u6253\u5370 / \u5B58 PDF</button>
+  <div class="hint">\u5C4F\u5E55\u4E0A\u662F\u8FDE\u7EED\u6587\u6863\uFF0C\u771F\u6B63\u7684\u5206\u9875\u7531\u6D4F\u89C8\u5668\u5728\u6253\u5370\u65F6\u7B97\uFF1B\u9875\u7801\u53EA\u5728 Chrome/Edge 131+ \u751F\u6548\u3002</div>
+</div>`;
+  }
+  function buildHtmlDoc(ir, { css = "", js = "", title = null, autoprint = false } = {}) {
+    const t = title || ir.meta && ir.meta.title || "\u5BF9\u8BDD\u5BFC\u51FA";
+    const irJson = JSON.stringify(ir, null, 0).replace(/</g, String.fromCharCode(92) + "u003c");
+    return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(t)}</title>
+<style>${css}</style>
+<style id="pagerule"></style>
+</head>
+<body>
+${toolbarHtml()}
+<div class="doc" id="doc"></div>
+<script>window.__CE_AUTOPRINT__ = ${autoprint ? "true" : "false"};window.__CE_IR__ = ${irJson};<\/script>
+<script>${js}<\/script>
+</body>
+</html>`;
+  }
+
+  // src/core/images.js
+  var DEFAULTS = { maxEdge: 1600, quality: 0.85, budgetMB: 40 };
+  function gmFetchBlob(url) {
+    const GMx = typeof GM !== "undefined" && GM.xmlHttpRequest || (typeof GM_xmlhttpRequest === "function" ? GM_xmlhttpRequest : null);
+    if (!GMx) return null;
+    return new Promise((resolve) => {
+      const req = typeof GM !== "undefined" && GM.xmlHttpRequest ? GM.xmlHttpRequest.bind(GM) : GM_xmlhttpRequest;
+      req({
+        method: "GET",
+        url,
+        responseType: "blob",
+        withCredentials: true,
+        timeout: 2e4,
+        onload: (r) => resolve(r && r.response ? r.response : null),
+        onerror: () => resolve(null),
+        ontimeout: () => resolve(null)
+      });
+    });
+  }
+  async function pageFetchBlob(url) {
+    try {
+      const r = await fetch(url, { credentials: "include" });
+      if (!r.ok) return null;
+      return await r.blob();
+    } catch {
+      return null;
+    }
+  }
+  async function toDataUrl(blob) {
+    return new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(fr.result);
+      fr.onerror = reject;
+      fr.readAsDataURL(blob);
+    });
+  }
+  async function shrink(blob, { maxEdge, quality }) {
+    try {
+      const bmp = await createImageBitmap(blob);
+      const scale = Math.min(1, maxEdge / Math.max(bmp.width, bmp.height));
+      if (scale >= 1 && blob.type === "image/jpeg") {
+        bmp.close && bmp.close();
+        return await toDataUrl(blob);
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(bmp.width * scale);
+      canvas.height = Math.round(bmp.height * scale);
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+      bmp.close && bmp.close();
+      return canvas.toDataURL("image/jpeg", quality);
+    } catch {
+      return await toDataUrl(blob);
+    }
+  }
+  async function inlineImages(ir, opts = {}) {
+    const o = { ...DEFAULTS, ...opts };
+    const targets = [];
+    for (const m of ir.messages) {
+      for (const b of m.blocks) {
+        if (b.type === "image" && /^https?:/i.test(b.src || "")) targets.push(b);
+      }
+    }
+    let done = 0, failed = 0, bytes = 0;
+    for (const b of targets) {
+      let blob = await gmFetchBlob(b.src);
+      if (!blob) blob = await pageFetchBlob(b.src);
+      if (!blob || !/^image\//.test(blob.type || "")) {
+        failed++;
+      } else {
+        const dataUrl = await shrink(blob, o);
+        const size = dataUrl.length * 0.75;
+        if (bytes + size > o.budgetMB * 1024 * 1024) {
+          failed++;
+        } else {
+          bytes += size;
+          b.src = dataUrl;
+        }
+      }
+      done++;
+      if (o.onProgress) o.onProgress(done, targets.length);
+    }
+    return { total: targets.length, failed, bytes: Math.round(bytes / 1024) };
+  }
+
+  // src/shell/fab.js
+  function mountFab({ name = "ChatPager", onOpen }) {
+    if (document.getElementById("ce-fab-host")) return null;
+    const host = document.createElement("div");
+    host.id = "ce-fab-host";
+    host.style.cssText = "position:fixed;z-index:2147483000;right:14px;bottom:88px;";
+    const root = host.attachShadow({ mode: "open" });
+    const style = document.createElement("style");
+    style.textContent = `
+    :host{all:initial}
+    .wrap{font:500 13px/1.4 -apple-system,"Noto Sans CJK SC",sans-serif;color:#111}
+    .fab{display:flex;align-items:center;gap:6px;padding:9px 13px;border-radius:999px;
+      background:rgba(17,24,39,.88);color:#fff;box-shadow:0 6px 20px rgba(0,0,0,.25);
+      cursor:pointer;user-select:none;backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,.14)}
+    .fab:active{transform:scale(.97)}
+    .dot{width:7px;height:7px;border-radius:50%;background:#4ade80}
+    .panel{position:absolute;right:0;bottom:52px;width:210px;background:#fff;border-radius:12px;
+      box-shadow:0 12px 40px rgba(0,0,0,.22);overflow:hidden;display:none}
+    .panel.open{display:block}
+    .item{padding:11px 14px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px}
+    .item:hover{background:#f3f4f6}
+    .item small{color:#6b7280;font-weight:400}
+    .hd{padding:9px 14px;font-size:11px;color:#6b7280;border-bottom:1px solid #eef0f3;background:#fafbfc}
+    .status{padding:8px 14px;font-size:11px;color:#6b7280;border-top:1px solid #eef0f3;display:none;white-space:pre-wrap}
+    .status.show{display:block}
+    .err{color:#b91c1c}
+  `;
+    const wrap = document.createElement("div");
+    wrap.className = "wrap";
+    wrap.innerHTML = `
+    <div class="panel" id="panel">
+      <div class="hd">${name} \xB7 \u5BFC\u51FA\u5F53\u524D\u5BF9\u8BDD</div>
+      <div class="item" data-act="workbench">\u6253\u5F00\u5DE5\u4F5C\u53F0 <small>\u53EF\u8C03\u5B57\u53F7/\u7EB8\u5F20</small></div>
+      <div class="item" data-act="print">\u76F4\u63A5\u6253\u5370 <small>\u5B58 PDF</small></div>
+      <div class="item" data-act="diag">\u8BCA\u65AD <small>\u590D\u5236\u9875\u9762\u4FE1\u606F</small></div>
+      <div class="status" id="status"></div>
+    </div>
+    <div class="fab" id="fab"><span class="dot"></span>\u5BFC\u51FA</div>
+  `;
+    root.append(style, wrap);
+    document.documentElement.appendChild(host);
+    const panel = root.getElementById("panel");
+    const status = root.getElementById("status");
+    const fab = root.getElementById("fab");
+    const setStatus = (text, isErr) => {
+      status.textContent = text || "";
+      status.className = "status" + (text ? " show" : "") + (isErr ? " err" : "");
+    };
+    fab.addEventListener("click", (e) => {
+      e.stopPropagation();
+      panel.classList.toggle("open");
+    });
+    document.addEventListener("click", () => panel.classList.remove("open"), true);
+    panel.addEventListener("click", async (e) => {
+      const item = e.target.closest(".item");
+      if (!item) return;
+      panel.classList.remove("open");
+      setStatus("\u63D0\u53D6\u4E2D\u2026");
+      try {
+        await onOpen(item.dataset.act, { setStatus });
+      } catch (err) {
+        setStatus("\u5931\u8D25\uFF1A" + (err && err.message ? err.message : err), true);
+      }
+    });
+    return { setStatus, destroy: () => host.remove() };
+  }
+
+  // vprint:print-assets
+  var PRINT_CSS = ':root{\n  --fs:15px; --lh:1.65; --margin:18mm; --imgmax:200mm; --paperw:210mm;\n  --font-body:"Noto Sans CJK SC","Source Han Sans SC","PingFang SC","Microsoft YaHei",-apple-system,"Segoe UI",sans-serif;\n  --font-mono:"JetBrains Mono","SF Mono",Consolas,"Noto Sans Mono CJK SC",monospace;\n  --ink:#191919; --muted:#6b7280; --line:#e3e6ea; --code-bg:#f6f7f9; --accent:#2563eb;\n}\n*{box-sizing:border-box}\nhtml,body{margin:0;padding:0}\nbody{background:#eceef1;color:var(--ink);font-family:var(--font-body);-webkit-text-size-adjust:100%}\n\n/* \u5DE5\u5177\u680F\uFF1A\u53EA\u5728\u5C4F\u5E55 */\n.toolbar{position:sticky;top:0;z-index:9;background:#fff;border-bottom:1px solid var(--line);\n  padding:8px 12px;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;font-size:12.5px}\n.toolbar strong{font-weight:600}\n.toolbar label{display:inline-flex;align-items:center;gap:5px;color:#374151}\n.toolbar select{padding:2px 4px;border:1px solid var(--line);border-radius:4px;background:#fff;font:inherit}\n.toolbar input[type=range]{width:86px}\n.toolbar .val{min-width:2.6em;color:var(--muted);font-variant-numeric:tabular-nums}\n.toolbar button{margin-left:auto;padding:5px 12px;border:0;border-radius:5px;background:var(--accent);color:#fff;font:inherit;cursor:pointer}\n.toolbar .hint{flex-basis:100%;color:var(--muted);font-size:11.5px}\n\n/* \u7EB8\u9762 */\n.doc{background:#fff;width:calc(var(--paperw) - 2 * var(--margin));max-width:100%;\n  margin:14px auto 60px;padding:var(--margin);box-shadow:0 1px 6px rgba(0,0,0,.10)}\n@media (max-width:820px){ .doc{width:auto;padding:14px;margin:8px} }\n\n.doc-title{font-size:1.55em;line-height:1.3;margin:0 0 .35em;font-weight:700}\n.meta{color:var(--muted);font-size:.82em;margin:0 0 1.6em;padding-bottom:.8em;border-bottom:1px solid var(--line)}\n.pair{margin:0 0 1.8em}\n.msg{margin:0 0 1.2em}\n.msg:last-child{margin-bottom:0}\n.role{font-size:.78em;color:var(--muted);letter-spacing:.04em;margin:0 0 .3em}\n.msg.assistant .role{color:var(--accent)}\n\n.blk{margin:0}\n.blk + .blk{margin-top:.72em}\nh2,h3,h4{margin:1.15em 0 .5em;line-height:1.35}\nh2{font-size:1.28em} h3{font-size:1.13em} h4{font-size:1.02em}\np{margin:0;text-align:justify;text-align-last:start;overflow-wrap:anywhere}\nul,ol{margin:0;padding-left:1.45em}\nli + li{margin-top:.28em}\ncode.inline{font-family:var(--font-mono);background:#f0f2f5;padding:.08em .32em;border-radius:3px;font-size:.9em}\npre{margin:0;font-family:var(--font-mono);background:var(--code-bg);border:1px solid var(--line);\n  border-radius:4px;padding:.75em .85em;font-size:.85em;line-height:1.5;white-space:pre-wrap;\n  word-break:break-word;overflow:auto}\npre .lang{display:block;font-size:.8em;color:var(--muted);margin-bottom:.4em;font-family:var(--font-body)}\ntable{width:100%;border-collapse:collapse;font-size:.9em}\nth,td{border:1px solid #d6dae0;padding:.38em .55em;text-align:left;vertical-align:top}\nth{background:#f7f8fa;font-weight:600}\nblockquote{margin:0;padding:.5em .9em;border-left:3px solid #cbd5e1;background:#fafbfc;color:#374151}\n.math{text-align:center;font-style:italic;font-size:1.05em;padding:.35em 0;font-family:var(--font-mono)}\n.thinking{background:#f8f9fb;border:1px dashed #d1d5db;color:#4b5563;font-size:.9em;padding:.6em .8em;border-radius:4px}\n.thinking .lbl{display:block;font-size:.85em;color:#9ca3af;margin-bottom:.3em}\n.note{font-size:.86em;color:#92400e;border-left:2px solid #f59e0b;padding-left:.6em}\n.blk-img{margin:.5em 0}\nimg{max-width:100%;max-height:var(--imgmax);object-fit:contain;display:block;margin:0 auto;border-radius:4px}\nfigcaption{text-align:center;color:var(--muted);font-size:.82em;margin-top:.35em}\nhr{border:0;border-top:1px solid var(--line);margin:1.2em 0}\na{color:var(--accent);text-decoration:none}\n\n/* \u6253\u5370\uFF1A\u5206\u9875\u89C4\u5219 */\n@media print{\n  body{background:#fff}\n  .toolbar{display:none !important}\n  .doc{width:auto;max-width:none;margin:0;padding:0;box-shadow:none}\n  a{color:inherit}\n  pre{overflow:visible}\n  .blk-img,.blk-table,.blk-quote,.blk-code:not(.tall){break-inside:avoid;page-break-inside:avoid}\n  .blk-code.tall{break-inside:auto}\n  .keep{break-inside:avoid;page-break-inside:avoid}\n  .pair.breakpage{break-before:page;page-break-before:always}\n  thead{display:table-header-group}\n  tr{break-inside:avoid;page-break-inside:avoid}\n  p{orphans:3;widows:3}\n  h2,h3,h4{break-after:avoid}\n}\n\n/* A3 \u53CC\u680F\uFF1A\u6807\u9898\u5FC5\u987B\u5728\u5206\u680F\u5BB9\u5668\u5916\u9762\uFF08column-span \u5728\u6253\u5370\u91CC\u4E0D\u751F\u6548\uFF09 */\n.two-col .doc-body{column-count:2;column-gap:14mm}\n@media print{ .two-col .doc-body{column-count:2;column-gap:14mm} }\n';
+  var PRINT_JS = `/* \u6253\u5370/\u9884\u89C8\u9875\u8FD0\u884C\u65F6\u3002
+ * \u8F93\u5165\uFF1Awindow.__CE_IR__\uFF08IR \u5BF9\u8C61\uFF09
+ * \u804C\u8D23\uFF1A\u6E32\u67D3\u6587\u6863\u3001\u53C2\u6570\u9762\u677F\u3001\u5206\u9875\u7B56\u7565\u3001\u6253\u5370\u524D\u91CF\u9AD8\u3002
+ * \u6CE8\u610F\uFF1A@page \u91CC\u4E0D\u80FD\u7528 CSS \u53D8\u91CF\uFF0C\u7EB8\u5F20/\u9875\u7801\u9760\u6CE8\u5165 <style> \u5B57\u9762\u91CF\u3002
+ */
+(function () {
+  'use strict';
+  var IR = window.__CE_IR__ || { meta: {}, messages: [] };
+  var PRESETS = {
+    phone:  { fs: 17, lh: 1.75, mg: 12, imgmax: 150, mode: 'none',  pnum: false, cols: false, paper: 'A4' },
+    normal: { fs: 15, lh: 1.65, mg: 18, imgmax: 200, mode: 'none',  pnum: true,  cols: false, paper: 'A4' },
+    large:  { fs: 19, lh: 1.80, mg: 20, imgmax: 180, mode: 'smart', pnum: true,  cols: false, paper: 'A4' },
+    a3:     { fs: 15, lh: 1.70, mg: 15, imgmax: 230, mode: 'none',  pnum: true,  cols: true,  paper: 'A3' }
+  };
+  var PAGEW = { A4: 210, A3: 297, Letter: 215.9 };
+  var PAGEH = { A4: 297, A3: 420, Letter: 279.4 };
+  var st = { preset: 'normal', paper: 'A4', fs: 15, lh: 1.65, mg: 18, imgmax: 200, mode: 'none', pnum: true, cols: false };
+
+  function $(id) { return document.getElementById(id); }
+  function $$(s) { return Array.prototype.slice.call(document.querySelectorAll(s)); }
+  function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+  function md(s) {
+    var t = esc(s), out = '', i = 0, BT = 96, NLX = 10, STAR = 42, LB = 91;
+    while (i < t.length) {
+      var c = t.charAt(i), code = t.charCodeAt(i);
+      if (code === BT) {
+        var j = t.indexOf(String.fromCharCode(BT), i + 1);
+        if (j > i) { out += '<code class="inline">' + t.slice(i + 1, j) + '</code>'; i = j + 1; continue; }
+      }
+      if (code === STAR && t.slice(i, i + 2) === '**') {
+        var k = t.indexOf('**', i + 2);
+        if (k > i) { out += '<strong>' + t.slice(i + 2, k) + '</strong>'; i = k + 2; continue; }
+      }
+      if (code === LB) {
+        var rb = t.indexOf(']', i), lp = t.indexOf('(', rb), rp = t.indexOf(')', lp);
+        if (rb > i && lp === rb + 1 && rp > lp) {
+          var href = t.slice(lp + 1, rp);
+          if (href.slice(0, 4) === 'http') { out += '<a href="' + href + '">' + t.slice(i + 1, rb) + '</a>'; i = rp + 1; continue; }
+        }
+      }
+      out += code === NLX ? '<br>' : c;
+      i += 1;
+    }
+    return out;
+  }
+  function el(tag, cls, html) { var e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
+
+  function blockNode(b) {
+    switch (b.type) {
+      case 'h2': case 'h3': case 'h4': case 'h5': case 'h6': {
+        var lv = b.type === 'h2' ? 'h2' : b.type === 'h3' ? 'h3' : 'h4';
+        return el('div', 'blk blk-' + b.type, '<' + lv + '>' + md(b.text) + '</' + lv + '>');
+      }
+      case 'p': return el('div', 'blk blk-p', '<p>' + md(b.text) + '</p>');
+      case 'ul': return el('div', 'blk blk-list', '<ul>' + b.items.map(function (i) { return '<li>' + md(i) + '</li>'; }).join('') + '</ul>');
+      case 'ol': return el('div', 'blk blk-list', '<ol>' + b.items.map(function (i) { return '<li>' + md(i) + '</li>'; }).join('') + '</ol>');
+      case 'code': return el('div', 'blk blk-code', '<pre>' + (b.lang ? '<span class="lang">' + esc(b.lang) + '</span>' : '') + esc(b.code) + '</pre>');
+      case 'quote': return el('div', 'blk blk-quote', '<blockquote>' + md(b.text) + '</blockquote>');
+      case 'math': return el('div', 'blk blk-math', '<div class="math">' + esc(b.text) + '</div>');
+      case 'hr': return el('div', 'blk', '<hr>');
+      case 'thinking': return el('div', 'blk blk-thinking', '<div class="thinking"><span class="lbl">\u601D\u8003\u8FC7\u7A0B</span>' + md(b.text) + '</div>');
+      case 'note': return el('div', 'blk blk-note', '<div class="note">' + md(b.text) + '</div>');
+      case 'image': return el('div', 'blk blk-img', '<img src="' + esc(b.src) + '" alt="' + esc(b.alt || '') + '">' + (b.caption ? '<figcaption>' + md(b.caption) + '</figcaption>' : ''));
+      case 'table': {
+        var head = '<thead><tr>' + (b.headers || []).map(function (h) { return '<th>' + md(h) + '</th>'; }).join('') + '</tr></thead>';
+        var body = '<tbody>' + (b.rows || []).map(function (r) { return '<tr>' + r.map(function (c) { return '<td>' + md(c) + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody>';
+        return el('div', 'blk blk-table', '<table>' + head + body + '</table>');
+      }
+      default: return el('div', 'blk blk-p', '<p>' + md(b.text || '') + '</p>');
+    }
+  }
+
+  function render() {
+    var doc = $('doc');
+    doc.innerHTML = '';
+    doc.appendChild(el('h1', 'doc-title', esc(IR.meta.title || '\u5BF9\u8BDD')));
+    var metaLine = [IR.meta.platform, IR.meta.model, IR.meta.exportedAt].filter(Boolean).join(' \xB7 ');
+    doc.appendChild(el('div', 'meta', esc(metaLine)));
+    var bodyWrap = el('div', 'doc-body');
+    doc.appendChild(bodyWrap);
+
+    var pairs = [], cur = null;
+    (IR.messages || []).forEach(function (m) {
+      if (!cur || m.role === 'user') { cur = { msgs: [] }; pairs.push(cur); }
+      cur.msgs.push(m);
+    });
+
+    pairs.forEach(function (p) {
+      var pw = el('div', 'pair');
+      p.msgs.forEach(function (m) {
+        var mw = el('div', 'msg ' + m.role);
+        var roleLine = (m.role === 'user' ? '\u4F60' : '\u52A9\u624B') + (m.ts ? ' \xB7 ' + m.ts : '') + (m.model ? ' \xB7 ' + m.model : '');
+        mw.appendChild(el('div', 'role', esc(roleLine)));
+        var blocks = m.blocks || [];
+        var i = 0;
+        while (i < blocks.length) {
+          var b = blocks[i], next = blocks[i + 1];
+          var pairOK = next && ['p', 'ul', 'ol', 'quote'].indexOf(next.type) >= 0;
+          if (/^h[2-6]$/.test(b.type) && pairOK) {
+            var keep = el('div', 'keep');
+            keep.appendChild(blockNode(b)); keep.appendChild(blockNode(next));
+            mw.appendChild(keep); i += 2;
+          } else {
+            mw.appendChild(blockNode(b)); i += 1;
+          }
+        }
+        pw.appendChild(mw);
+      });
+      bodyWrap.appendChild(pw);
+    });
+    apply();
+  }
+
+  function pageCSS() {
+    var css = '@page{size:' + st.paper + ';margin:' + st.mg + 'mm;';
+    if (st.pnum) {
+      var foot = String(IR.meta.title || '').replace(/"/g, '') + ' \xB7 ' + String(IR.meta.exportedAt || '').slice(0, 10);
+      css += '@bottom-center{content:counter(page) " / " counter(pages);font-size:9pt;color:#777;}';
+      css += '@bottom-left{content:"' + foot + '";font-size:8pt;color:#999;}';
+    }
+    return css + '}';
+  }
+
+  function usablePx() { return (PAGEH[st.paper] - 2 * st.mg) * 96 / 25.4; }
+
+  /* \u667A\u80FD\u5206\u9875\uFF1A\u53EA\u6709\u5F53\u4E00\u5BF9\u95EE\u7B54\u771F\u7684\u653E\u4E0D\u4E0B\uFF08\u800C\u4E14\u672C\u9875\u5DF2\u6709\u5185\u5BB9\uFF09\u624D\u65AD\u3002
+   * \u786C\u5206\u9875\uFF08always\uFF09\u4F1A\u628A 5 \u5BF9\u95EE\u7B54\u94FA\u6210 13 \u9875\uFF1B\u667A\u80FD\u6A21\u5F0F\u5B9E\u6D4B\u80FD\u7701\u4E00\u534A\u7EB8\u3002 */
+  function applyPagination() {
+    var pairs = $$('.pair');
+    pairs.forEach(function (p) { p.classList.remove('breakpage'); });
+    if (st.mode === 'none') return;
+    if (st.mode === 'always') { pairs.forEach(function (p, i) { if (i) p.classList.add('breakpage'); }); return; }
+    var doc = $('doc');
+    var base = doc.getBoundingClientRect().top + window.scrollY;
+    var limit = usablePx() * 0.95;
+    var pageStart = 0;
+    pairs.forEach(function (p) {
+      var r = p.getBoundingClientRect();
+      var top = r.top + window.scrollY - base;
+      var used = top - pageStart;
+      if (used > limit * 0.25 && used + r.height > limit) {
+        p.classList.add('breakpage');
+        pageStart = top;
+      }
+    });
+  }
+
+  function markTall() {
+    var limit = usablePx() * 0.92;
+    $$('.blk-code, .blk-table, .blk-quote, .blk-img').forEach(function (e) {
+      e.classList.toggle('tall', e.getBoundingClientRect().height > limit);
+    });
+  }
+
+  function apply() {
+    var r = document.documentElement.style;
+    r.setProperty('--fs', st.fs + 'px');
+    r.setProperty('--lh', st.lh);
+    r.setProperty('--margin', st.mg + 'mm');
+    r.setProperty('--imgmax', st.imgmax + 'mm');
+    r.setProperty('--paperw', PAGEW[st.paper] + 'mm');
+    document.body.style.fontSize = 'var(--fs)';
+    document.body.style.lineHeight = 'var(--lh)';
+    document.body.classList.toggle('two-col', !!st.cols);
+    $('pagerule').textContent = pageCSS();
+    var map = { fs: 'fs', lh: 'lh', mg: 'mg', imgmax: 'imgmax' };
+    Object.keys(map).forEach(function (k) {
+      var c = $('c-' + k), v = $('v-' + k);
+      if (c) c.value = st[k];
+      if (v) v.textContent = st[k] + (k === 'lh' ? '' : (k === 'fs' ? 'px' : 'mm'));
+    });
+    var ps = $('c-preset'); if (ps) ps.value = st.preset;
+    var pp = $('c-paper'); if (pp) pp.value = st.paper;
+    var pm = $('c-mode'); if (pm) pm.value = st.mode;
+    var pn = $('c-pnum'); if (pn) pn.checked = st.pnum;
+    var pc = $('c-cols'); if (pc) pc.checked = st.cols;
+    applyPagination();
+  }
+
+  function bindControls() {
+    var ps = $('c-preset');
+    if (ps) ps.addEventListener('change', function (e) {
+      var p = PRESETS[e.target.value]; if (!p) return;
+      st.preset = e.target.value;
+      Object.keys(p).forEach(function (k) { st[k] = p[k]; });
+      render();
+    });
+    [['c-fs', 'fs', parseFloat], ['c-lh', 'lh', parseFloat], ['c-mg', 'mg', parseFloat], ['c-imgmax', 'imgmax', parseFloat]].forEach(function (t) {
+      var e = $(t[0]); if (!e) return;
+      e.addEventListener('input', function (ev) { st[t[1]] = t[2](ev.target.value); st.preset = 'custom'; apply(); });
+    });
+    var pp = $('c-paper'); if (pp) pp.addEventListener('change', function (e) { st.paper = e.target.value; apply(); });
+    var pm = $('c-mode'); if (pm) pm.addEventListener('change', function (e) { st.mode = e.target.value; apply(); });
+    var pn = $('c-pnum'); if (pn) pn.addEventListener('change', function (e) { st.pnum = e.target.checked; apply(); });
+    var pc = $('c-cols'); if (pc) pc.addEventListener('change', function (e) { st.cols = e.target.checked; apply(); });
+    var pb = $('print'); if (pb) pb.addEventListener('click', function () { markTall(); setTimeout(function () { window.print(); }, 60); });
+  }
+
+  window.addEventListener('beforeprint', function () { applyPagination(); markTall(); });
+  window.__CE = {
+    state: st, apply: apply, render: render, applyPagination: applyPagination, markTall: markTall,
+    set: function (patch) { Object.keys(patch).forEach(function (k) { st[k] = patch[k]; }); apply(); }
+  };
+
+  var q = new URLSearchParams(location.search);
+  var preset = q.get('preset');
+  if (preset && PRESETS[preset]) { st.preset = preset; Object.keys(PRESETS[preset]).forEach(function (k) { st[k] = PRESETS[preset][k]; }); }
+  ['paper', 'fs', 'lh', 'mg', 'imgmax', 'mode'].forEach(function (k) { if (q.get(k)) st[k] = k === 'paper' || k === 'mode' ? q.get(k) : parseFloat(q.get(k)); });
+  ['pnum', 'cols'].forEach(function (k) { if (q.get(k) != null) st[k] = q.get(k) === '1'; });
+
+  render();
+  bindControls();
+  if (q.get('autoprint') === '1' || window.__CE_AUTOPRINT__) setTimeout(function () { markTall(); window.print(); }, 700);
+})();
+`;
+
+  // src/shell/userscript.js
+  var NAME = "ChatPager";
+  var VERSION = "0.3.0";
+  var NL = String.fromCharCode(10);
+  async function extract4(adapter, doc) {
+    if (typeof adapter.extractAsync === "function") return adapter.extractAsync(doc);
+    return adapter.extract(doc);
+  }
+  function short(obj, n) {
+    let s;
+    try {
+      s = JSON.stringify(obj);
+    } catch {
+      s = String(obj);
+    }
+    return s.length > n ? s.slice(0, n) + "\u2026" : s;
+  }
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+  async function openWorkbench(adapter, mode, setStatus) {
+    setStatus("\u63D0\u53D6\u4E2D\u2026");
+    const { ir, probe } = await extract4(adapter, document);
+    if (!ir.messages.length) {
+      setStatus("\u6CA1\u627E\u5230\u6D88\u606F\uFF08" + (probe.via || "dom") + "\uFF09" + NL + short(probe, 180) + NL + "\u70B9\u201C\u8BCA\u65AD\u201D\u53EF\u590D\u5236\u5B8C\u6574\u4FE1\u606F", true);
+      return;
+    }
+    const stats = { total: 0, failed: 0 };
+    if (ir.messages.some((m) => m.blocks.some((b) => b.type === "image"))) {
+      setStatus("\u6293\u56FE\u7247\u2026");
+      Object.assign(stats, await inlineImages(ir, {
+        onProgress: (d, t) => setStatus("\u6293\u56FE\u7247 " + d + "/" + t)
+      }));
+    }
+    const html = buildHtmlDoc(ir, { css: PRINT_CSS, js: PRINT_JS, title: ir.meta.title, autoprint: mode === "print" });
+    const win = window.open("", "_blank");
+    if (!win || !win.document) {
+      setStatus("\u6D4F\u89C8\u5668\u62E6\u4E86\u65B0\u6807\u7B7E\uFF1A\u8BF7\u5141\u8BB8\u672C\u7AD9\u5F39\u7A97\uFF0C\u6216\u7528\u201C\u76F4\u63A5\u6253\u5370\u201D", true);
+      return;
+    }
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
+    const note = stats.total ? "\uFF0C\u56FE\u7247 " + (stats.total - stats.failed) + "/" + stats.total : "";
+    setStatus("\u5DF2\u6253\u5F00\u5DE5\u4F5C\u53F0 \xB7 " + (probe.via || "dom") + " \xB7 " + ir.messages.length + " \u6761" + note);
+  }
+  async function runDiag(adapter, setStatus) {
+    const info = {
+      v: VERSION,
+      adapter: adapter.meta.id,
+      diag: typeof adapter.diagnose === "function" ? adapter.diagnose(document) : { note: "\u8BE5\u5E73\u53F0\u6CA1\u6709\u8BCA\u65AD" }
+    };
+    const text = JSON.stringify(info, null, 1);
+    const ok = await copyText(text);
+    setStatus(ok ? "\u8BCA\u65AD\u4FE1\u606F\u5DF2\u590D\u5236\u5230\u526A\u8D34\u677F\uFF0C\u53D1\u7ED9\u6211\u5C31\u884C" : "\u590D\u5236\u5931\u8D25\uFF0C\u957F\u6309\u9009\u4E2D\u4E0B\u9762\u6587\u5B57\uFF1A" + NL + short(info, 300), !ok);
+    console.log("[" + NAME + "] diag", info);
+  }
+  function mount() {
+    const adapter = findAdapter(location);
+    if (!adapter) return;
+    mountFab({
+      name: NAME,
+      onOpen: async (mode, ctx) => {
+        if (mode === "diag") return runDiag(adapter, ctx.setStatus);
+        return openWorkbench(adapter, mode, ctx.setStatus);
+      }
+    });
+    console.log("[" + NAME + "] mounted on " + adapter.meta.id + " v" + VERSION);
+  }
+  mount();
+  var last = location.pathname;
+  setInterval(() => {
+    if (location.pathname === last) return;
+    last = location.pathname;
+    if (document.getElementById("ce-fab-host")) return;
+    mount();
+  }, 1500);
+})();

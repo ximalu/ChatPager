@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>辐条张力排查 - ChatGPT</title></head>
+<body>
+<main>
+  <!-- 1) 用户：带上传图 + “复制”按钮（应该被跳过） -->
+  <article data-testid="conversation-turn-1">
+    <div data-message-author-role="user" data-message-id="u1">
+      <div class="whitespace-pre-wrap">帮我看下这个轮圈的辐条张力数据，2 号偏低了 16N 正常吗？</div>
+      <img src="https://files.oaiusercontent.com/upload-1.png" alt="张力表" width="640" height="480">
+    </div>
+  </article>
+
+  <!-- 2) 助手：h2 / 列表 / 代码 / 表格 / 公式 / 图 / 引用 -->
+  <article data-testid="conversation-turn-2">
+    <div data-message-author-role="assistant" data-message-id="a1">
+      <div class="markdown prose">
+        <h2>先看离散度</h2>
+        <p>2 号低 16N 本身不致命，但如果它和 <strong>6 号</strong> 同时偏低而且在对面，就是编法问题。</p>
+        <ul><li>单根偏差 &lt; 10N：可用</li><li>10–20N：需要跟踪</li><li>&gt; 20N：必须先处理</li></ul>
+        <div class="code-header"><span>python</span><button>Copy code</button></div>
+        <pre><code class="language-python">def closeness(samples):
+    mean = sum(samples) / len(samples)
+    return max(abs(s - mean) for s in samples)
+</code></pre>
+        <table>
+          <thead><tr><th>辐条</th><th>张力</th><th>判断</th></tr></thead>
+          <tbody>
+            <tr><td>1</td><td>118</td><td>保持</td></tr>
+            <tr><td>2</td><td>96</td><td>紧 1/4 圈</td></tr>
+            <tr><td>6</td><td>99</td><td>紧 1/4 圈</td></tr>
+          </tbody>
+        </table>
+        <span class="katex-display"><span class="katex"><span class="katex-mathml"><math><semantics><annotation encoding="application/x-tex">\sigma = \sqrt{\frac{1}{n}\sum (x_i-\bar{x})^2}</annotation></semantics></math></span></span></span>
+        <figure><img src="https://files.oaiusercontent.com/chart-2.png" alt="跳动曲线"><figcaption>图 1　径向跳动实测曲线</figcaption></figure>
+        <blockquote>夹具数据，不代表工程结论。</blockquote>
+        <p>参考 [Park Tool 张力标准](https://www.parktool.com/en-us/blog/repair-help/wheel-tension)。</p>
+      </div>
+    </div>
+  </article>
+
+  <!-- 3) 虚拟列表重渲染造成的重复（应该被去重） -->
+  <article data-testid="conversation-turn-2-dup">
+    <div data-message-author-role="assistant" data-message-id="a1">
+      <div class="markdown prose">
+        <h2>先看离散度</h2>
+        <p>2 号低 16N 本身不致命，但如果它和 <strong>6 号</strong> 同时偏低而且在对面，就是编法问题。</p>
+        <ul><li>单根偏差 &lt; 10N：可用</li><li>10–20N：需要跟踪</li><li>&gt; 20N：必须先处理</li></ul>
+        <pre><code class="language-python">def closeness(samples):
+    mean = sum(samples) / len(samples)
+    return max(abs(s - mean) for s in samples)
+</code></pre>
+      </div>
+    </div>
+  </article>
+
+  <!-- 4) 第二轮 -->
+  <article data-testid="conversation-turn-3">
+    <div data-message-author-role="user" data-message-id="u2"><div class="whitespace-pre-wrap">那要不要直接换轮辋？</div></div>
+  </article>
+  <article data-testid="conversation-turn-4">
+    <div data-message-author-role="assistant" data-message-id="a2">
+      <div class="markdown prose"><p>先不带胎测轮辋跳动：&gt; 0.4mm 且规律，才考虑换。</p></div>
+    </div>
+  </article>
+</main>
+<div role="button" data-testid="model-switcher-dropdown-button">GPT-5.1</div>
+</body>
+</html>

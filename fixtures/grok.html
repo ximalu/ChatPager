@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>Grok</title></head>
+<body>
+<main>
+  <div class="flex flex-col">
+    <div data-testid="user-message" class="flex items-end justify-end">
+      <div class="message-bubble">这个轮圈能上 28C 胎吗？内宽 21mm。</div>
+    </div>
+    <div data-testid="assistant-message" class="flex items-start">
+      <div class="response-content-markdown markdown">
+        <h3>能，但不建议低于 28C</h3>
+        <p>21mm 内宽的 ETRTO 下限是 28C，上 25C 会把侧壁撑得太鼓。</p>
+        <ul><li>28C：安全下限</li><li>30C：舒适与滚阻平衡点</li><li>32C：取决于叉宽</li></ul>
+        <pre><code class="language-js">const minTire = innerWidth &gt;= 21 ? 28 : 25;</code></pre>
+        <img src="https://assets.grok.com/rim-section.png" alt="截面示意">
+      </div>
+    </div>
+    <div data-testid="user-message" class="flex items-end justify-end">
+      <div class="message-bubble">那胎压建议多少？</div>
+    </div>
+    <div data-testid="assistant-message" class="flex items-start">
+      <div class="response-content-markdown markdown">
+        <p>70kg 骑手、28C、柏油路：前 65psi / 后 75psi 起步，按体感 ±5psi 微调。</p>
+      </div>
+    </div>
+  </div>
+</main>
+</body>
+</html>
