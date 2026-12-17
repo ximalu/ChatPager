@@ -1,13 +1,17 @@
 // 用户脚本壳（Tampermonkey / Violentmonkey）。
 // 手机端第一条能跑真站点的路径：不需要签名、不需要商店审核。
 import { findAdapter } from '../adapters/index.js';
-import { buildHtmlDoc } from '../render/html.js';
+import { buildShellHtml } from '../render/html.js';
 import { inlineImages } from '../core/images.js';
 import { mountFab } from './fab.js';
-import { PRINT_CSS, PRINT_JS } from 'virtual:print-assets';
+import { PRINT_CSS } from 'virtual:print-assets';
+// 打印页运行时（src/assets/print.js）不能以 <script> 内联进新标签：
+// ChatGPT 的 CSP（script-src nonce）会被 about:blank 继承，内联脚本全部被拦，
+// 所以由本脚本直接调用 initPrint(win, ir) 在新标签的 document 上渲染。
+import { initPrint } from 'virtual:print-runtime';
 
 const NAME = 'ChatPager';
-const VERSION = '0.4.1';
+const VERSION = '0.4.2';
 const NL = String.fromCharCode(10);
 
 async function extract(adapter, doc) {
@@ -68,12 +72,18 @@ async function openWorkbench(adapter, mode, setStatus) {
       onProgress: (d, t) => setStatus('抓图片 ' + d + '/' + t),
     }));
   }
-  const html = buildHtmlDoc(ir, { css: PRINT_CSS, js: PRINT_JS, title: ir.meta.title, autoprint: mode === 'print' });
-  // 不用 blob URL：Chromium 会拦“打开另一个文档创建的 blob”；
-  // about:blank 继承 opener 的源，document.write 兼容性最好。
-  win.document.open();
-  win.document.write(html);
-  win.document.close();
+
+  // 写壳（无脚本），再由本脚本自己调用 initPrint 渲染——绕开页面 CSP
+  try {
+    const shell = buildShellHtml({ css: PRINT_CSS, title: ir.meta.title });
+    win.document.open();
+    win.document.write(shell);
+    win.document.close();
+    initPrint(win, ir, mode === 'print');
+  } catch (err) {
+    setStatus('渲染出错：' + (err && err.message ? err.message : err), true);
+    return;
+  }
   const note = stats.total ? '，图片 ' + (stats.total - stats.failed) + '/' + stats.total : '';
   setStatus('已打开工作台 · ' + (probe.via || 'dom') + ' · ' + ir.messages.length + ' 条' + note);
 }

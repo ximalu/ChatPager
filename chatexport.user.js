@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatPager
 // @namespace    chatexport.local
-// @version      0.4.1
+// @version      0.4.2
 // @description  导出 AI 对话为可排版的打印页（PDF / HTML / MD）— 全程本地
 // @author       ximalu
 // @match        https://chatgpt.com/*
@@ -1052,9 +1052,8 @@
   <div class="hint">\u5C4F\u5E55\u4E0A\u662F\u8FDE\u7EED\u6587\u6863\uFF0C\u771F\u6B63\u7684\u5206\u9875\u7531\u6D4F\u89C8\u5668\u5728\u6253\u5370\u65F6\u7B97\uFF1B\u9875\u7801\u53EA\u5728 Chrome/Edge 131+ \u751F\u6548\u3002</div>
 </div>`;
   }
-  function buildHtmlDoc(ir, { css = "", js = "", title = null, autoprint = false } = {}) {
-    const t = title || ir.meta && ir.meta.title || "\u5BF9\u8BDD\u5BFC\u51FA";
-    const irJson = JSON.stringify(ir, null, 0).replace(/</g, String.fromCharCode(92) + "u003c");
+  function buildShellHtml({ css = "", title = null } = {}) {
+    const t = title || "\u5BF9\u8BDD\u5BFC\u51FA";
     return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -1067,8 +1066,6 @@
 <body>
 ${toolbarHtml()}
 <div class="doc" id="doc"></div>
-<script>window.__CE_AUTOPRINT__ = ${autoprint ? "true" : "false"};window.__CE_IR__ = ${irJson};<\/script>
-<script>${js}<\/script>
 </body>
 </html>`;
   }
@@ -1232,225 +1229,332 @@ ${toolbarHtml()}
 
   // vprint:print-assets
   var PRINT_CSS = ':root{\n  --fs:15px; --lh:1.65; --margin:18mm; --imgmax:200mm; --paperw:210mm;\n  --font-body:"Noto Sans CJK SC","Source Han Sans SC","PingFang SC","Microsoft YaHei",-apple-system,"Segoe UI",sans-serif;\n  --font-mono:"JetBrains Mono","SF Mono",Consolas,"Noto Sans Mono CJK SC",monospace;\n  --ink:#191919; --muted:#6b7280; --line:#e3e6ea; --code-bg:#f6f7f9; --accent:#2563eb;\n}\n*{box-sizing:border-box}\nhtml,body{margin:0;padding:0}\nbody{background:#eceef1;color:var(--ink);font-family:var(--font-body);-webkit-text-size-adjust:100%}\n\n/* \u5DE5\u5177\u680F\uFF1A\u53EA\u5728\u5C4F\u5E55 */\n.toolbar{position:sticky;top:0;z-index:9;background:#fff;border-bottom:1px solid var(--line);\n  padding:8px 12px;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;font-size:12.5px}\n.toolbar strong{font-weight:600}\n.toolbar label{display:inline-flex;align-items:center;gap:5px;color:#374151}\n.toolbar select{padding:2px 4px;border:1px solid var(--line);border-radius:4px;background:#fff;font:inherit}\n.toolbar input[type=range]{width:86px}\n.toolbar .val{min-width:2.6em;color:var(--muted);font-variant-numeric:tabular-nums}\n.toolbar button{margin-left:auto;padding:5px 12px;border:0;border-radius:5px;background:var(--accent);color:#fff;font:inherit;cursor:pointer}\n.toolbar .hint{flex-basis:100%;color:var(--muted);font-size:11.5px}\n\n/* \u7EB8\u9762 */\n.doc{background:#fff;width:calc(var(--paperw) - 2 * var(--margin));max-width:100%;\n  margin:14px auto 60px;padding:var(--margin);box-shadow:0 1px 6px rgba(0,0,0,.10)}\n@media (max-width:820px){ .doc{width:auto;padding:14px;margin:8px} }\n\n.doc-title{font-size:1.55em;line-height:1.3;margin:0 0 .35em;font-weight:700}\n.meta{color:var(--muted);font-size:.82em;margin:0 0 1.6em;padding-bottom:.8em;border-bottom:1px solid var(--line)}\n.pair{margin:0 0 1.8em}\n.msg{margin:0 0 1.2em}\n.msg:last-child{margin-bottom:0}\n.role{font-size:.78em;color:var(--muted);letter-spacing:.04em;margin:0 0 .3em}\n.msg.assistant .role{color:var(--accent)}\n\n.blk{margin:0}\n.blk + .blk{margin-top:.72em}\nh2,h3,h4{margin:1.15em 0 .5em;line-height:1.35}\nh2{font-size:1.28em} h3{font-size:1.13em} h4{font-size:1.02em}\np{margin:0;text-align:justify;text-align-last:start;overflow-wrap:anywhere}\nul,ol{margin:0;padding-left:1.45em}\nli + li{margin-top:.28em}\ncode.inline{font-family:var(--font-mono);background:#f0f2f5;padding:.08em .32em;border-radius:3px;font-size:.9em}\npre{margin:0;font-family:var(--font-mono);background:var(--code-bg);border:1px solid var(--line);\n  border-radius:4px;padding:.75em .85em;font-size:.85em;line-height:1.5;white-space:pre-wrap;\n  word-break:break-word;overflow:auto}\npre .lang{display:block;font-size:.8em;color:var(--muted);margin-bottom:.4em;font-family:var(--font-body)}\ntable{width:100%;border-collapse:collapse;font-size:.9em}\nth,td{border:1px solid #d6dae0;padding:.38em .55em;text-align:left;vertical-align:top}\nth{background:#f7f8fa;font-weight:600}\nblockquote{margin:0;padding:.5em .9em;border-left:3px solid #cbd5e1;background:#fafbfc;color:#374151}\n.math{text-align:center;font-style:italic;font-size:1.05em;padding:.35em 0;font-family:var(--font-mono)}\n.thinking{background:#f8f9fb;border:1px dashed #d1d5db;color:#4b5563;font-size:.9em;padding:.6em .8em;border-radius:4px}\n.thinking .lbl{display:block;font-size:.85em;color:#9ca3af;margin-bottom:.3em}\n.note{font-size:.86em;color:#92400e;border-left:2px solid #f59e0b;padding-left:.6em}\n.blk-img{margin:.5em 0}\nimg{max-width:100%;max-height:var(--imgmax);object-fit:contain;display:block;margin:0 auto;border-radius:4px}\nfigcaption{text-align:center;color:var(--muted);font-size:.82em;margin-top:.35em}\nhr{border:0;border-top:1px solid var(--line);margin:1.2em 0}\na{color:var(--accent);text-decoration:none}\n\n/* \u6253\u5370\uFF1A\u5206\u9875\u89C4\u5219 */\n@media print{\n  body{background:#fff}\n  .toolbar{display:none !important}\n  .doc{width:auto;max-width:none;margin:0;padding:0;box-shadow:none}\n  a{color:inherit}\n  pre{overflow:visible}\n  .blk-img,.blk-table,.blk-quote,.blk-code:not(.tall){break-inside:avoid;page-break-inside:avoid}\n  .blk-code.tall{break-inside:auto}\n  .keep{break-inside:avoid;page-break-inside:avoid}\n  .pair.breakpage{break-before:page;page-break-before:always}\n  thead{display:table-header-group}\n  tr{break-inside:avoid;page-break-inside:avoid}\n  p{orphans:3;widows:3}\n  h2,h3,h4{break-after:avoid}\n}\n\n/* A3 \u53CC\u680F\uFF1A\u6807\u9898\u5FC5\u987B\u5728\u5206\u680F\u5BB9\u5668\u5916\u9762\uFF08column-span \u5728\u6253\u5370\u91CC\u4E0D\u751F\u6548\uFF09 */\n.two-col .doc-body{column-count:2;column-gap:14mm}\n@media print{ .two-col .doc-body{column-count:2;column-gap:14mm} }\n';
-  var PRINT_JS = `/* \u6253\u5370/\u9884\u89C8\u9875\u8FD0\u884C\u65F6\u3002
- * \u8F93\u5165\uFF1Awindow.__CE_IR__\uFF08IR \u5BF9\u8C61\uFF09
- * \u804C\u8D23\uFF1A\u6E32\u67D3\u6587\u6863\u3001\u53C2\u6570\u9762\u677F\u3001\u5206\u9875\u7B56\u7565\u3001\u6253\u5370\u524D\u91CF\u9AD8\u3002
- * \u6CE8\u610F\uFF1A@page \u91CC\u4E0D\u80FD\u7528 CSS \u53D8\u91CF\uFF0C\u7EB8\u5F20/\u9875\u7801\u9760\u6CE8\u5165 <style> \u5B57\u9762\u91CF\u3002
- */
-(function () {
-  'use strict';
-  var IR = window.__CE_IR__ || { meta: {}, messages: [] };
-  var PRESETS = {
-    phone:  { fs: 17, lh: 1.75, mg: 12, imgmax: 150, mode: 'none',  pnum: false, cols: false, paper: 'A4' },
-    normal: { fs: 15, lh: 1.65, mg: 18, imgmax: 200, mode: 'none',  pnum: true,  cols: false, paper: 'A4' },
-    large:  { fs: 19, lh: 1.80, mg: 20, imgmax: 180, mode: 'smart', pnum: true,  cols: false, paper: 'A4' },
-    a3:     { fs: 15, lh: 1.70, mg: 15, imgmax: 230, mode: 'none',  pnum: true,  cols: true,  paper: 'A3' }
-  };
-  var PAGEW = { A4: 210, A3: 297, Letter: 215.9 };
-  var PAGEH = { A4: 297, A3: 420, Letter: 279.4 };
-  var st = { preset: 'normal', paper: 'A4', fs: 15, lh: 1.65, mg: 18, imgmax: 200, mode: 'none', pnum: true, cols: false };
 
-  function $(id) { return document.getElementById(id); }
-  function $$(s) { return Array.prototype.slice.call(document.querySelectorAll(s)); }
-  function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
-  function md(s) {
-    var t = esc(s), out = '', i = 0, BT = 96, NLX = 10, STAR = 42, LB = 91;
-    while (i < t.length) {
-      var c = t.charAt(i), code = t.charCodeAt(i);
-      if (code === BT) {
-        var j = t.indexOf(String.fromCharCode(BT), i + 1);
-        if (j > i) { out += '<code class="inline">' + t.slice(i + 1, j) + '</code>'; i = j + 1; continue; }
-      }
-      if (code === STAR && t.slice(i, i + 2) === '**') {
-        var k = t.indexOf('**', i + 2);
-        if (k > i) { out += '<strong>' + t.slice(i + 2, k) + '</strong>'; i = k + 2; continue; }
-      }
-      if (code === LB) {
-        var rb = t.indexOf(']', i), lp = t.indexOf('(', rb), rp = t.indexOf(')', lp);
-        if (rb > i && lp === rb + 1 && rp > lp) {
-          var href = t.slice(lp + 1, rp);
-          if (href.slice(0, 4) === 'http') { out += '<a href="' + href + '">' + t.slice(i + 1, rb) + '</a>'; i = rp + 1; continue; }
-        }
-      }
-      out += code === NLX ? '<br>' : c;
-      i += 1;
+  // vprint-rt:print-runtime
+  function initPrint(win, ir, autoprint) {
+    var window2 = win;
+    var document2 = win.document;
+    var location2 = win.location;
+    window2.__CE_IR__ = ir;
+    window2.__CE_AUTOPRINT__ = !!autoprint;
+    "use strict";
+    var IR = window2.__CE_IR__ || { meta: {}, messages: [] };
+    var PRESETS = {
+      phone: { fs: 17, lh: 1.75, mg: 12, imgmax: 150, mode: "none", pnum: false, cols: false, paper: "A4" },
+      normal: { fs: 15, lh: 1.65, mg: 18, imgmax: 200, mode: "none", pnum: true, cols: false, paper: "A4" },
+      large: { fs: 19, lh: 1.8, mg: 20, imgmax: 180, mode: "smart", pnum: true, cols: false, paper: "A4" },
+      a3: { fs: 15, lh: 1.7, mg: 15, imgmax: 230, mode: "none", pnum: true, cols: true, paper: "A3" }
+    };
+    var PAGEW = { A4: 210, A3: 297, Letter: 215.9 };
+    var PAGEH = { A4: 297, A3: 420, Letter: 279.4 };
+    var st = { preset: "normal", paper: "A4", fs: 15, lh: 1.65, mg: 18, imgmax: 200, mode: "none", pnum: true, cols: false };
+    function $(id) {
+      return document2.getElementById(id);
     }
-    return out;
-  }
-  function el(tag, cls, html) { var e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
-
-  function blockNode(b) {
-    switch (b.type) {
-      case 'h2': case 'h3': case 'h4': case 'h5': case 'h6': {
-        var lv = b.type === 'h2' ? 'h2' : b.type === 'h3' ? 'h3' : 'h4';
-        return el('div', 'blk blk-' + b.type, '<' + lv + '>' + md(b.text) + '</' + lv + '>');
-      }
-      case 'p': return el('div', 'blk blk-p', '<p>' + md(b.text) + '</p>');
-      case 'ul': return el('div', 'blk blk-list', '<ul>' + b.items.map(function (i) { return '<li>' + md(i) + '</li>'; }).join('') + '</ul>');
-      case 'ol': return el('div', 'blk blk-list', '<ol>' + b.items.map(function (i) { return '<li>' + md(i) + '</li>'; }).join('') + '</ol>');
-      case 'code': return el('div', 'blk blk-code', '<pre>' + (b.lang ? '<span class="lang">' + esc(b.lang) + '</span>' : '') + esc(b.code) + '</pre>');
-      case 'quote': return el('div', 'blk blk-quote', '<blockquote>' + md(b.text) + '</blockquote>');
-      case 'math': return el('div', 'blk blk-math', '<div class="math">' + esc(b.text) + '</div>');
-      case 'hr': return el('div', 'blk', '<hr>');
-      case 'thinking': return el('div', 'blk blk-thinking', '<div class="thinking"><span class="lbl">\u601D\u8003\u8FC7\u7A0B</span>' + md(b.text) + '</div>');
-      case 'note': return el('div', 'blk blk-note', '<div class="note">' + md(b.text) + '</div>');
-      case 'image': return el('div', 'blk blk-img', '<img src="' + esc(b.src) + '" alt="' + esc(b.alt || '') + '">' + (b.caption ? '<figcaption>' + md(b.caption) + '</figcaption>' : ''));
-      case 'table': {
-        var head = '<thead><tr>' + (b.headers || []).map(function (h) { return '<th>' + md(h) + '</th>'; }).join('') + '</tr></thead>';
-        var body = '<tbody>' + (b.rows || []).map(function (r) { return '<tr>' + r.map(function (c) { return '<td>' + md(c) + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody>';
-        return el('div', 'blk blk-table', '<table>' + head + body + '</table>');
-      }
-      default: return el('div', 'blk blk-p', '<p>' + md(b.text || '') + '</p>');
+    function $$(s) {
+      return Array.prototype.slice.call(document2.querySelectorAll(s));
     }
-  }
-
-  function render() {
-    var doc = $('doc');
-    doc.innerHTML = '';
-    doc.appendChild(el('h1', 'doc-title', esc(IR.meta.title || '\u5BF9\u8BDD')));
-    var metaLine = [IR.meta.platform, IR.meta.model, IR.meta.exportedAt].filter(Boolean).join(' \xB7 ');
-    doc.appendChild(el('div', 'meta', esc(metaLine)));
-    var bodyWrap = el('div', 'doc-body');
-    doc.appendChild(bodyWrap);
-
-    var pairs = [], cur = null;
-    (IR.messages || []).forEach(function (m) {
-      if (!cur || m.role === 'user') { cur = { msgs: [] }; pairs.push(cur); }
-      cur.msgs.push(m);
-    });
-
-    pairs.forEach(function (p) {
-      var pw = el('div', 'pair');
-      p.msgs.forEach(function (m) {
-        var mw = el('div', 'msg ' + m.role);
-        var roleLine = (m.role === 'user' ? '\u4F60' : '\u52A9\u624B') + (m.ts ? ' \xB7 ' + m.ts : '') + (m.model ? ' \xB7 ' + m.model : '');
-        mw.appendChild(el('div', 'role', esc(roleLine)));
-        var blocks = m.blocks || [];
-        var i = 0;
-        while (i < blocks.length) {
-          var b = blocks[i], next = blocks[i + 1];
-          var pairOK = next && ['p', 'ul', 'ol', 'quote'].indexOf(next.type) >= 0;
-          if (/^h[2-6]$/.test(b.type) && pairOK) {
-            var keep = el('div', 'keep');
-            keep.appendChild(blockNode(b)); keep.appendChild(blockNode(next));
-            mw.appendChild(keep); i += 2;
-          } else {
-            mw.appendChild(blockNode(b)); i += 1;
+    function esc(s) {
+      return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+    function md(s) {
+      var t = esc(s), out = "", i = 0, BT = 96, NLX = 10, STAR = 42, LB = 91;
+      while (i < t.length) {
+        var c = t.charAt(i), code = t.charCodeAt(i);
+        if (code === BT) {
+          var j = t.indexOf(String.fromCharCode(BT), i + 1);
+          if (j > i) {
+            out += '<code class="inline">' + t.slice(i + 1, j) + "</code>";
+            i = j + 1;
+            continue;
           }
         }
-        pw.appendChild(mw);
-      });
-      bodyWrap.appendChild(pw);
-    });
-    apply();
-  }
-
-  function pageCSS() {
-    var css = '@page{size:' + st.paper + ';margin:' + st.mg + 'mm;';
-    if (st.pnum) {
-      var foot = String(IR.meta.title || '').replace(/"/g, '') + ' \xB7 ' + String(IR.meta.exportedAt || '').slice(0, 10);
-      css += '@bottom-center{content:counter(page) " / " counter(pages);font-size:9pt;color:#777;}';
-      css += '@bottom-left{content:"' + foot + '";font-size:8pt;color:#999;}';
-    }
-    return css + '}';
-  }
-
-  function usablePx() { return (PAGEH[st.paper] - 2 * st.mg) * 96 / 25.4; }
-
-  /* \u667A\u80FD\u5206\u9875\uFF1A\u53EA\u6709\u5F53\u4E00\u5BF9\u95EE\u7B54\u771F\u7684\u653E\u4E0D\u4E0B\uFF08\u800C\u4E14\u672C\u9875\u5DF2\u6709\u5185\u5BB9\uFF09\u624D\u65AD\u3002
-   * \u786C\u5206\u9875\uFF08always\uFF09\u4F1A\u628A 5 \u5BF9\u95EE\u7B54\u94FA\u6210 13 \u9875\uFF1B\u667A\u80FD\u6A21\u5F0F\u5B9E\u6D4B\u80FD\u7701\u4E00\u534A\u7EB8\u3002 */
-  function applyPagination() {
-    var pairs = $$('.pair');
-    pairs.forEach(function (p) { p.classList.remove('breakpage'); });
-    if (st.mode === 'none') return;
-    if (st.mode === 'always') { pairs.forEach(function (p, i) { if (i) p.classList.add('breakpage'); }); return; }
-    var doc = $('doc');
-    var base = doc.getBoundingClientRect().top + window.scrollY;
-    var limit = usablePx() * 0.95;
-    var pageStart = 0;
-    pairs.forEach(function (p) {
-      var r = p.getBoundingClientRect();
-      var top = r.top + window.scrollY - base;
-      var used = top - pageStart;
-      if (used > limit * 0.25 && used + r.height > limit) {
-        p.classList.add('breakpage');
-        pageStart = top;
+        if (code === STAR && t.slice(i, i + 2) === "**") {
+          var k = t.indexOf("**", i + 2);
+          if (k > i) {
+            out += "<strong>" + t.slice(i + 2, k) + "</strong>";
+            i = k + 2;
+            continue;
+          }
+        }
+        if (code === LB) {
+          var rb = t.indexOf("]", i), lp = t.indexOf("(", rb), rp = t.indexOf(")", lp);
+          if (rb > i && lp === rb + 1 && rp > lp) {
+            var href = t.slice(lp + 1, rp);
+            if (href.slice(0, 4) === "http") {
+              out += '<a href="' + href + '">' + t.slice(i + 1, rb) + "</a>";
+              i = rp + 1;
+              continue;
+            }
+          }
+        }
+        out += code === NLX ? "<br>" : c;
+        i += 1;
       }
+      return out;
+    }
+    function el(tag, cls, html) {
+      var e = document2.createElement(tag);
+      if (cls) e.className = cls;
+      if (html != null) e.innerHTML = html;
+      return e;
+    }
+    function blockNode(b) {
+      switch (b.type) {
+        case "h2":
+        case "h3":
+        case "h4":
+        case "h5":
+        case "h6": {
+          var lv = b.type === "h2" ? "h2" : b.type === "h3" ? "h3" : "h4";
+          return el("div", "blk blk-" + b.type, "<" + lv + ">" + md(b.text) + "</" + lv + ">");
+        }
+        case "p":
+          return el("div", "blk blk-p", "<p>" + md(b.text) + "</p>");
+        case "ul":
+          return el("div", "blk blk-list", "<ul>" + b.items.map(function(i) {
+            return "<li>" + md(i) + "</li>";
+          }).join("") + "</ul>");
+        case "ol":
+          return el("div", "blk blk-list", "<ol>" + b.items.map(function(i) {
+            return "<li>" + md(i) + "</li>";
+          }).join("") + "</ol>");
+        case "code":
+          return el("div", "blk blk-code", "<pre>" + (b.lang ? '<span class="lang">' + esc(b.lang) + "</span>" : "") + esc(b.code) + "</pre>");
+        case "quote":
+          return el("div", "blk blk-quote", "<blockquote>" + md(b.text) + "</blockquote>");
+        case "math":
+          return el("div", "blk blk-math", '<div class="math">' + esc(b.text) + "</div>");
+        case "hr":
+          return el("div", "blk", "<hr>");
+        case "thinking":
+          return el("div", "blk blk-thinking", '<div class="thinking"><span class="lbl">\u601D\u8003\u8FC7\u7A0B</span>' + md(b.text) + "</div>");
+        case "note":
+          return el("div", "blk blk-note", '<div class="note">' + md(b.text) + "</div>");
+        case "image":
+          return el("div", "blk blk-img", '<img src="' + esc(b.src) + '" alt="' + esc(b.alt || "") + '">' + (b.caption ? "<figcaption>" + md(b.caption) + "</figcaption>" : ""));
+        case "table": {
+          var head = "<thead><tr>" + (b.headers || []).map(function(h) {
+            return "<th>" + md(h) + "</th>";
+          }).join("") + "</tr></thead>";
+          var body = "<tbody>" + (b.rows || []).map(function(r) {
+            return "<tr>" + r.map(function(c) {
+              return "<td>" + md(c) + "</td>";
+            }).join("") + "</tr>";
+          }).join("") + "</tbody>";
+          return el("div", "blk blk-table", "<table>" + head + body + "</table>");
+        }
+        default:
+          return el("div", "blk blk-p", "<p>" + md(b.text || "") + "</p>");
+      }
+    }
+    function render() {
+      var doc = $("doc");
+      doc.innerHTML = "";
+      doc.appendChild(el("h1", "doc-title", esc(IR.meta.title || "\u5BF9\u8BDD")));
+      var metaLine = [IR.meta.platform, IR.meta.model, IR.meta.exportedAt].filter(Boolean).join(" \xB7 ");
+      doc.appendChild(el("div", "meta", esc(metaLine)));
+      var bodyWrap = el("div", "doc-body");
+      doc.appendChild(bodyWrap);
+      var pairs = [], cur = null;
+      (IR.messages || []).forEach(function(m) {
+        if (!cur || m.role === "user") {
+          cur = { msgs: [] };
+          pairs.push(cur);
+        }
+        cur.msgs.push(m);
+      });
+      pairs.forEach(function(p) {
+        var pw = el("div", "pair");
+        p.msgs.forEach(function(m) {
+          var mw = el("div", "msg " + m.role);
+          var roleLine = (m.role === "user" ? "\u4F60" : "\u52A9\u624B") + (m.ts ? " \xB7 " + m.ts : "") + (m.model ? " \xB7 " + m.model : "");
+          mw.appendChild(el("div", "role", esc(roleLine)));
+          var blocks = m.blocks || [];
+          var i = 0;
+          while (i < blocks.length) {
+            var b = blocks[i], next = blocks[i + 1];
+            var pairOK = next && ["p", "ul", "ol", "quote"].indexOf(next.type) >= 0;
+            if (/^h[2-6]$/.test(b.type) && pairOK) {
+              var keep = el("div", "keep");
+              keep.appendChild(blockNode(b));
+              keep.appendChild(blockNode(next));
+              mw.appendChild(keep);
+              i += 2;
+            } else {
+              mw.appendChild(blockNode(b));
+              i += 1;
+            }
+          }
+          pw.appendChild(mw);
+        });
+        bodyWrap.appendChild(pw);
+      });
+      apply();
+    }
+    function pageCSS() {
+      var css = "@page{size:" + st.paper + ";margin:" + st.mg + "mm;";
+      if (st.pnum) {
+        var foot = String(IR.meta.title || "").replace(/"/g, "") + " \xB7 " + String(IR.meta.exportedAt || "").slice(0, 10);
+        css += '@bottom-center{content:counter(page) " / " counter(pages);font-size:9pt;color:#777;}';
+        css += '@bottom-left{content:"' + foot + '";font-size:8pt;color:#999;}';
+      }
+      return css + "}";
+    }
+    function usablePx() {
+      return (PAGEH[st.paper] - 2 * st.mg) * 96 / 25.4;
+    }
+    function applyPagination() {
+      var pairs = $$(".pair");
+      pairs.forEach(function(p) {
+        p.classList.remove("breakpage");
+      });
+      if (st.mode === "none") return;
+      if (st.mode === "always") {
+        pairs.forEach(function(p, i) {
+          if (i) p.classList.add("breakpage");
+        });
+        return;
+      }
+      var doc = $("doc");
+      var base = doc.getBoundingClientRect().top + window2.scrollY;
+      var limit = usablePx() * 0.95;
+      var pageStart = 0;
+      pairs.forEach(function(p) {
+        var r = p.getBoundingClientRect();
+        var top = r.top + window2.scrollY - base;
+        var used = top - pageStart;
+        if (used > limit * 0.25 && used + r.height > limit) {
+          p.classList.add("breakpage");
+          pageStart = top;
+        }
+      });
+    }
+    function markTall() {
+      var limit = usablePx() * 0.92;
+      $$(".blk-code, .blk-table, .blk-quote, .blk-img").forEach(function(e) {
+        e.classList.toggle("tall", e.getBoundingClientRect().height > limit);
+      });
+    }
+    function apply() {
+      var r = document2.documentElement.style;
+      r.setProperty("--fs", st.fs + "px");
+      r.setProperty("--lh", st.lh);
+      r.setProperty("--margin", st.mg + "mm");
+      r.setProperty("--imgmax", st.imgmax + "mm");
+      r.setProperty("--paperw", PAGEW[st.paper] + "mm");
+      document2.body.style.fontSize = "var(--fs)";
+      document2.body.style.lineHeight = "var(--lh)";
+      document2.body.classList.toggle("two-col", !!st.cols);
+      $("pagerule").textContent = pageCSS();
+      var map = { fs: "fs", lh: "lh", mg: "mg", imgmax: "imgmax" };
+      Object.keys(map).forEach(function(k) {
+        var c = $("c-" + k), v = $("v-" + k);
+        if (c) c.value = st[k];
+        if (v) v.textContent = st[k] + (k === "lh" ? "" : k === "fs" ? "px" : "mm");
+      });
+      var ps = $("c-preset");
+      if (ps) ps.value = st.preset;
+      var pp = $("c-paper");
+      if (pp) pp.value = st.paper;
+      var pm = $("c-mode");
+      if (pm) pm.value = st.mode;
+      var pn = $("c-pnum");
+      if (pn) pn.checked = st.pnum;
+      var pc = $("c-cols");
+      if (pc) pc.checked = st.cols;
+      applyPagination();
+    }
+    function bindControls() {
+      var ps = $("c-preset");
+      if (ps) ps.addEventListener("change", function(e) {
+        var p = PRESETS[e.target.value];
+        if (!p) return;
+        st.preset = e.target.value;
+        Object.keys(p).forEach(function(k) {
+          st[k] = p[k];
+        });
+        render();
+      });
+      [["c-fs", "fs", parseFloat], ["c-lh", "lh", parseFloat], ["c-mg", "mg", parseFloat], ["c-imgmax", "imgmax", parseFloat]].forEach(function(t) {
+        var e = $(t[0]);
+        if (!e) return;
+        e.addEventListener("input", function(ev) {
+          st[t[1]] = t[2](ev.target.value);
+          st.preset = "custom";
+          apply();
+        });
+      });
+      var pp = $("c-paper");
+      if (pp) pp.addEventListener("change", function(e) {
+        st.paper = e.target.value;
+        apply();
+      });
+      var pm = $("c-mode");
+      if (pm) pm.addEventListener("change", function(e) {
+        st.mode = e.target.value;
+        apply();
+      });
+      var pn = $("c-pnum");
+      if (pn) pn.addEventListener("change", function(e) {
+        st.pnum = e.target.checked;
+        apply();
+      });
+      var pc = $("c-cols");
+      if (pc) pc.addEventListener("change", function(e) {
+        st.cols = e.target.checked;
+        apply();
+      });
+      var pb = $("print");
+      if (pb) pb.addEventListener("click", function() {
+        markTall();
+        setTimeout(function() {
+          window2.print();
+        }, 60);
+      });
+    }
+    window2.addEventListener("beforeprint", function() {
+      applyPagination();
+      markTall();
     });
+    window2.__CE = {
+      state: st,
+      apply,
+      render,
+      applyPagination,
+      markTall,
+      set: function(patch) {
+        Object.keys(patch).forEach(function(k) {
+          st[k] = patch[k];
+        });
+        apply();
+      }
+    };
+    var q = new URLSearchParams(location2.search);
+    var preset = q.get("preset");
+    if (preset && PRESETS[preset]) {
+      st.preset = preset;
+      Object.keys(PRESETS[preset]).forEach(function(k) {
+        st[k] = PRESETS[preset][k];
+      });
+    }
+    ["paper", "fs", "lh", "mg", "imgmax", "mode"].forEach(function(k) {
+      if (q.get(k)) st[k] = k === "paper" || k === "mode" ? q.get(k) : parseFloat(q.get(k));
+    });
+    ["pnum", "cols"].forEach(function(k) {
+      if (q.get(k) != null) st[k] = q.get(k) === "1";
+    });
+    render();
+    bindControls();
+    if (q.get("autoprint") === "1" || window2.__CE_AUTOPRINT__) setTimeout(function() {
+      markTall();
+      window2.print();
+    }, 700);
   }
-
-  function markTall() {
-    var limit = usablePx() * 0.92;
-    $$('.blk-code, .blk-table, .blk-quote, .blk-img').forEach(function (e) {
-      e.classList.toggle('tall', e.getBoundingClientRect().height > limit);
-    });
-  }
-
-  function apply() {
-    var r = document.documentElement.style;
-    r.setProperty('--fs', st.fs + 'px');
-    r.setProperty('--lh', st.lh);
-    r.setProperty('--margin', st.mg + 'mm');
-    r.setProperty('--imgmax', st.imgmax + 'mm');
-    r.setProperty('--paperw', PAGEW[st.paper] + 'mm');
-    document.body.style.fontSize = 'var(--fs)';
-    document.body.style.lineHeight = 'var(--lh)';
-    document.body.classList.toggle('two-col', !!st.cols);
-    $('pagerule').textContent = pageCSS();
-    var map = { fs: 'fs', lh: 'lh', mg: 'mg', imgmax: 'imgmax' };
-    Object.keys(map).forEach(function (k) {
-      var c = $('c-' + k), v = $('v-' + k);
-      if (c) c.value = st[k];
-      if (v) v.textContent = st[k] + (k === 'lh' ? '' : (k === 'fs' ? 'px' : 'mm'));
-    });
-    var ps = $('c-preset'); if (ps) ps.value = st.preset;
-    var pp = $('c-paper'); if (pp) pp.value = st.paper;
-    var pm = $('c-mode'); if (pm) pm.value = st.mode;
-    var pn = $('c-pnum'); if (pn) pn.checked = st.pnum;
-    var pc = $('c-cols'); if (pc) pc.checked = st.cols;
-    applyPagination();
-  }
-
-  function bindControls() {
-    var ps = $('c-preset');
-    if (ps) ps.addEventListener('change', function (e) {
-      var p = PRESETS[e.target.value]; if (!p) return;
-      st.preset = e.target.value;
-      Object.keys(p).forEach(function (k) { st[k] = p[k]; });
-      render();
-    });
-    [['c-fs', 'fs', parseFloat], ['c-lh', 'lh', parseFloat], ['c-mg', 'mg', parseFloat], ['c-imgmax', 'imgmax', parseFloat]].forEach(function (t) {
-      var e = $(t[0]); if (!e) return;
-      e.addEventListener('input', function (ev) { st[t[1]] = t[2](ev.target.value); st.preset = 'custom'; apply(); });
-    });
-    var pp = $('c-paper'); if (pp) pp.addEventListener('change', function (e) { st.paper = e.target.value; apply(); });
-    var pm = $('c-mode'); if (pm) pm.addEventListener('change', function (e) { st.mode = e.target.value; apply(); });
-    var pn = $('c-pnum'); if (pn) pn.addEventListener('change', function (e) { st.pnum = e.target.checked; apply(); });
-    var pc = $('c-cols'); if (pc) pc.addEventListener('change', function (e) { st.cols = e.target.checked; apply(); });
-    var pb = $('print'); if (pb) pb.addEventListener('click', function () { markTall(); setTimeout(function () { window.print(); }, 60); });
-  }
-
-  window.addEventListener('beforeprint', function () { applyPagination(); markTall(); });
-  window.__CE = {
-    state: st, apply: apply, render: render, applyPagination: applyPagination, markTall: markTall,
-    set: function (patch) { Object.keys(patch).forEach(function (k) { st[k] = patch[k]; }); apply(); }
-  };
-
-  var q = new URLSearchParams(location.search);
-  var preset = q.get('preset');
-  if (preset && PRESETS[preset]) { st.preset = preset; Object.keys(PRESETS[preset]).forEach(function (k) { st[k] = PRESETS[preset][k]; }); }
-  ['paper', 'fs', 'lh', 'mg', 'imgmax', 'mode'].forEach(function (k) { if (q.get(k)) st[k] = k === 'paper' || k === 'mode' ? q.get(k) : parseFloat(q.get(k)); });
-  ['pnum', 'cols'].forEach(function (k) { if (q.get(k) != null) st[k] = q.get(k) === '1'; });
-
-  render();
-  bindControls();
-  if (q.get('autoprint') === '1' || window.__CE_AUTOPRINT__) setTimeout(function () { markTall(); window.print(); }, 700);
-})();
-`;
 
   // src/shell/userscript.js
   var NAME = "ChatPager";
-  var VERSION = "0.4.1";
+  var VERSION = "0.4.2";
   var NL = String.fromCharCode(10);
   async function extract4(adapter, doc) {
     if (typeof adapter.extractAsync === "function") return adapter.extractAsync(doc);
@@ -1524,10 +1628,16 @@ ${toolbarHtml()}
         onProgress: (d, t) => setStatus("\u6293\u56FE\u7247 " + d + "/" + t)
       }));
     }
-    const html = buildHtmlDoc(ir, { css: PRINT_CSS, js: PRINT_JS, title: ir.meta.title, autoprint: mode === "print" });
-    win.document.open();
-    win.document.write(html);
-    win.document.close();
+    try {
+      const shell = buildShellHtml({ css: PRINT_CSS, title: ir.meta.title });
+      win.document.open();
+      win.document.write(shell);
+      win.document.close();
+      initPrint(win, ir, mode === "print");
+    } catch (err) {
+      setStatus("\u6E32\u67D3\u51FA\u9519\uFF1A" + (err && err.message ? err.message : err), true);
+      return;
+    }
     const note = stats.total ? "\uFF0C\u56FE\u7247 " + (stats.total - stats.failed) + "/" + stats.total : "";
     setStatus("\u5DF2\u6253\u5F00\u5DE5\u4F5C\u53F0 \xB7 " + (probe.via || "dom") + " \xB7 " + ir.messages.length + " \u6761" + note);
   }

@@ -34,6 +34,24 @@ const assets = {
         + 'export const PRINT_JS = ' + JSON.stringify(fs.readFileSync('src/assets/print.js', 'utf8')) + ';\n',
       loader: 'js',
     }));
+    // 打印运行时作为函数导出（不靠 <script> 内联，绕开页面 CSP）
+    build.onResolve({ filter: /^virtual:print-runtime$/ }, () => ({ path: 'print-runtime', namespace: 'vprint-rt' }));
+    build.onLoad({ filter: /.*/, namespace: 'vprint-rt' }, () => {
+      const raw = fs.readFileSync('src/assets/print.js', 'utf8');
+      const body = raw
+        .replace(/^[\s\S]*?\(function\s*\(\s*\)\s*\{/, '')
+        .replace(/\}\)\s*\(\s*\)\s*;?\s*$/, '');
+      return {
+        contents: 'export function initPrint(win, ir, autoprint) {\n'
+          + '  var window = win;\n'
+          + '  var document = win.document;\n'
+          + '  var location = win.location;\n'
+          + '  window.__CE_IR__ = ir;\n'
+          + '  window.__CE_AUTOPRINT__ = !!autoprint;\n'
+          + body + '\n}\n',
+        loader: 'js',
+      };
+    });
   },
 };
 

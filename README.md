@@ -90,6 +90,11 @@ MIT。随便用，注明出处即可。
 
 ## 履历
 
+### 2026-12-17（0.4.2）
+- 修 ChatGPT 上「工作台能打开但没内容」：about:blank 新标签继承了页面 CSP（script-src nonce），
+  内联 `<script>` 全被拦，打印运行时根本没执行。改为壳不带脚本，由用户脚本直接调 `initPrint(win, ir)` 在新标签 document 上渲染；
+  新增带 CSP 的 E2E 回归（tools/test-userscript-csp.mjs）
+
 ### 2026-12-17（0.4.1）
 - ChatGPT 2026-11 app-shell 新前端适配：按 `[data-content-search-unit-key]` 的 `<turn>:<index>:<role>` 判角色，
   正文取 `[data-user-message-bubble]` / `[data-markdown-text-style]`；隐藏的旧会话容器（display:none）不再混入

@@ -36,9 +36,11 @@ export function toolbarHtml() {
 </div>`;
 }
 
-export function buildHtmlDoc(ir, { css = '', js = '', title = null, autoprint = false } = {}) {
-  const t = title || (ir.meta && ir.meta.title) || '对话导出';
-  const irJson = JSON.stringify(ir, null, 0).replace(/</g, String.fromCharCode(92) + 'u003c');
+/** 只含壳（工具栏 + 空文档容器），不含任何 <script>。
+ * 给用户脚本用：ChatGPT 的 CSP（script-src nonce）会被 about:blank 继承，
+ * 内联 <script> 会被拦，所以运行时改由脚本直接调用 initPrint(win, ir)。 */
+export function buildShellHtml({ css = '', title = null } = {}) {
+  const t = title || '对话导出';
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -51,8 +53,14 @@ export function buildHtmlDoc(ir, { css = '', js = '', title = null, autoprint = 
 <body>
 ${toolbarHtml()}
 <div class="doc" id="doc"></div>
-<script>window.__CE_AUTOPRINT__ = ${autoprint ? 'true' : 'false'};window.__CE_IR__ = ${irJson};</script>
-<script>${js}</script>
 </body>
 </html>`;
+}
+
+/** 完整自包含 HTML（无 CSP 限制的场景：导出的 .html 文件、离线夹具） */
+export function buildHtmlDoc(ir, { css = '', js = '', title = null, autoprint = false } = {}) {
+  const t = title || (ir.meta && ir.meta.title) || '对话导出';
+  const irJson = JSON.stringify(ir, null, 0).replace(/</g, String.fromCharCode(92) + 'u003c');
+  const scripts = `<script>window.__CE_AUTOPRINT__ = ${autoprint ? 'true' : 'false'};window.__CE_IR__ = ${irJson};</script>\n<script>${js}</script>`;
+  return buildShellHtml({ css, title: t }).replace('</body>', scripts + '\n</body>');
 }
