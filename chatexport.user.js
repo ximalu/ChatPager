@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatPager
 // @namespace    chatexport.local
-// @version      0.4.2
+// @version      0.4.3
 // @description  导出 AI 对话为可排版的打印页（PDF / HTML / MD）— 全程本地
 // @author       ximalu
 // @match        https://chatgpt.com/*
@@ -1024,6 +1024,7 @@
     return `
 <div class="toolbar" id="toolbar">
   <strong>${APP_NAME}</strong>
+  <button type="button" id="toc-toggle" aria-label="\u6253\u5F00\u4F1A\u8BDD\u76EE\u5F55">\u2630 \u76EE\u5F55</button>
   <label>\u9884\u8BBE
     <select id="c-preset">
       <option value="phone">\u624B\u673A\u9605\u8BFB</option>
@@ -1065,7 +1066,20 @@
 </head>
 <body>
 ${toolbarHtml()}
-<div class="doc" id="doc"></div>
+<div class="layout">
+  <aside class="toc" id="toc" aria-label="\u4F1A\u8BDD\u76EE\u5F55">
+    <div class="toc-head">
+      <span>\u4F1A\u8BDD\u76EE\u5F55 <span class="toc-count" id="toc-count"></span></span>
+      <span class="toc-actions">
+        <button type="button" id="toc-all">\u5168\u9009</button>
+        <button type="button" id="toc-none">\u5168\u4E0D\u9009</button>
+      </span>
+    </div>
+    <ul class="toc-list" id="toc-list"></ul>
+  </aside>
+  <div class="toc-backdrop" id="toc-backdrop"></div>
+  <div class="doc" id="doc"></div>
+</div>
 </body>
 </html>`;
   }
@@ -1228,7 +1242,7 @@ ${toolbarHtml()}
   }
 
   // vprint:print-assets
-  var PRINT_CSS = ':root{\n  --fs:15px; --lh:1.65; --margin:18mm; --imgmax:200mm; --paperw:210mm;\n  --font-body:"Noto Sans CJK SC","Source Han Sans SC","PingFang SC","Microsoft YaHei",-apple-system,"Segoe UI",sans-serif;\n  --font-mono:"JetBrains Mono","SF Mono",Consolas,"Noto Sans Mono CJK SC",monospace;\n  --ink:#191919; --muted:#6b7280; --line:#e3e6ea; --code-bg:#f6f7f9; --accent:#2563eb;\n}\n*{box-sizing:border-box}\nhtml,body{margin:0;padding:0}\nbody{background:#eceef1;color:var(--ink);font-family:var(--font-body);-webkit-text-size-adjust:100%}\n\n/* \u5DE5\u5177\u680F\uFF1A\u53EA\u5728\u5C4F\u5E55 */\n.toolbar{position:sticky;top:0;z-index:9;background:#fff;border-bottom:1px solid var(--line);\n  padding:8px 12px;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;font-size:12.5px}\n.toolbar strong{font-weight:600}\n.toolbar label{display:inline-flex;align-items:center;gap:5px;color:#374151}\n.toolbar select{padding:2px 4px;border:1px solid var(--line);border-radius:4px;background:#fff;font:inherit}\n.toolbar input[type=range]{width:86px}\n.toolbar .val{min-width:2.6em;color:var(--muted);font-variant-numeric:tabular-nums}\n.toolbar button{margin-left:auto;padding:5px 12px;border:0;border-radius:5px;background:var(--accent);color:#fff;font:inherit;cursor:pointer}\n.toolbar .hint{flex-basis:100%;color:var(--muted);font-size:11.5px}\n\n/* \u7EB8\u9762 */\n.doc{background:#fff;width:calc(var(--paperw) - 2 * var(--margin));max-width:100%;\n  margin:14px auto 60px;padding:var(--margin);box-shadow:0 1px 6px rgba(0,0,0,.10)}\n@media (max-width:820px){ .doc{width:auto;padding:14px;margin:8px} }\n\n.doc-title{font-size:1.55em;line-height:1.3;margin:0 0 .35em;font-weight:700}\n.meta{color:var(--muted);font-size:.82em;margin:0 0 1.6em;padding-bottom:.8em;border-bottom:1px solid var(--line)}\n.pair{margin:0 0 1.8em}\n.msg{margin:0 0 1.2em}\n.msg:last-child{margin-bottom:0}\n.role{font-size:.78em;color:var(--muted);letter-spacing:.04em;margin:0 0 .3em}\n.msg.assistant .role{color:var(--accent)}\n\n.blk{margin:0}\n.blk + .blk{margin-top:.72em}\nh2,h3,h4{margin:1.15em 0 .5em;line-height:1.35}\nh2{font-size:1.28em} h3{font-size:1.13em} h4{font-size:1.02em}\np{margin:0;text-align:justify;text-align-last:start;overflow-wrap:anywhere}\nul,ol{margin:0;padding-left:1.45em}\nli + li{margin-top:.28em}\ncode.inline{font-family:var(--font-mono);background:#f0f2f5;padding:.08em .32em;border-radius:3px;font-size:.9em}\npre{margin:0;font-family:var(--font-mono);background:var(--code-bg);border:1px solid var(--line);\n  border-radius:4px;padding:.75em .85em;font-size:.85em;line-height:1.5;white-space:pre-wrap;\n  word-break:break-word;overflow:auto}\npre .lang{display:block;font-size:.8em;color:var(--muted);margin-bottom:.4em;font-family:var(--font-body)}\ntable{width:100%;border-collapse:collapse;font-size:.9em}\nth,td{border:1px solid #d6dae0;padding:.38em .55em;text-align:left;vertical-align:top}\nth{background:#f7f8fa;font-weight:600}\nblockquote{margin:0;padding:.5em .9em;border-left:3px solid #cbd5e1;background:#fafbfc;color:#374151}\n.math{text-align:center;font-style:italic;font-size:1.05em;padding:.35em 0;font-family:var(--font-mono)}\n.thinking{background:#f8f9fb;border:1px dashed #d1d5db;color:#4b5563;font-size:.9em;padding:.6em .8em;border-radius:4px}\n.thinking .lbl{display:block;font-size:.85em;color:#9ca3af;margin-bottom:.3em}\n.note{font-size:.86em;color:#92400e;border-left:2px solid #f59e0b;padding-left:.6em}\n.blk-img{margin:.5em 0}\nimg{max-width:100%;max-height:var(--imgmax);object-fit:contain;display:block;margin:0 auto;border-radius:4px}\nfigcaption{text-align:center;color:var(--muted);font-size:.82em;margin-top:.35em}\nhr{border:0;border-top:1px solid var(--line);margin:1.2em 0}\na{color:var(--accent);text-decoration:none}\n\n/* \u6253\u5370\uFF1A\u5206\u9875\u89C4\u5219 */\n@media print{\n  body{background:#fff}\n  .toolbar{display:none !important}\n  .doc{width:auto;max-width:none;margin:0;padding:0;box-shadow:none}\n  a{color:inherit}\n  pre{overflow:visible}\n  .blk-img,.blk-table,.blk-quote,.blk-code:not(.tall){break-inside:avoid;page-break-inside:avoid}\n  .blk-code.tall{break-inside:auto}\n  .keep{break-inside:avoid;page-break-inside:avoid}\n  .pair.breakpage{break-before:page;page-break-before:always}\n  thead{display:table-header-group}\n  tr{break-inside:avoid;page-break-inside:avoid}\n  p{orphans:3;widows:3}\n  h2,h3,h4{break-after:avoid}\n}\n\n/* A3 \u53CC\u680F\uFF1A\u6807\u9898\u5FC5\u987B\u5728\u5206\u680F\u5BB9\u5668\u5916\u9762\uFF08column-span \u5728\u6253\u5370\u91CC\u4E0D\u751F\u6548\uFF09 */\n.two-col .doc-body{column-count:2;column-gap:14mm}\n@media print{ .two-col .doc-body{column-count:2;column-gap:14mm} }\n';
+  var PRINT_CSS = ':root{\n  --fs:15px; --lh:1.65; --margin:18mm; --imgmax:200mm; --paperw:210mm;\n  --font-body:"Noto Sans CJK SC","Source Han Sans SC","PingFang SC","Microsoft YaHei",-apple-system,"Segoe UI",sans-serif;\n  --font-mono:"JetBrains Mono","SF Mono",Consolas,"Noto Sans Mono CJK SC",monospace;\n  --ink:#191919; --muted:#6b7280; --line:#e3e6ea; --code-bg:#f6f7f9; --accent:#2563eb;\n}\n*{box-sizing:border-box}\nhtml,body{margin:0;padding:0}\nbody{background:#eceef1;color:var(--ink);font-family:var(--font-body);-webkit-text-size-adjust:100%}\n\n/* \u5DE5\u5177\u680F\uFF1A\u53EA\u5728\u5C4F\u5E55 */\n.toolbar{position:sticky;top:0;z-index:9;background:#fff;border-bottom:1px solid var(--line);\n  padding:8px 12px;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;font-size:12.5px}\n.toolbar strong{font-weight:600}\n.toolbar label{display:inline-flex;align-items:center;gap:5px;color:#374151}\n.toolbar select{padding:2px 4px;border:1px solid var(--line);border-radius:4px;background:#fff;font:inherit}\n.toolbar input[type=range]{width:86px}\n.toolbar .val{min-width:2.6em;color:var(--muted);font-variant-numeric:tabular-nums}\n.toolbar button{margin-left:auto;padding:5px 12px;border:0;border-radius:5px;background:var(--accent);color:#fff;font:inherit;cursor:pointer}\n.toolbar #toc-toggle{display:none;margin-left:0;background:#374151}\n.toolbar .hint{flex-basis:100%;color:var(--muted);font-size:11.5px}\n\n/* \u7248\u5FC3\uFF1A\u5DE6\u4FA7\u4F1A\u8BDD\u76EE\u5F55 + \u53F3\u4FA7\u7EB8\u9762 */\n.layout{display:flex;align-items:flex-start;justify-content:center;gap:16px;padding:0 12px}\n.toc{position:sticky;top:56px;flex:0 0 252px;width:252px;max-height:calc(100vh - 74px);overflow:auto;\n  background:#fff;border:1px solid var(--line);border-radius:8px;padding:10px;margin-top:14px;font-size:12.5px}\n.toc-head{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;font-weight:600}\n.toc-count{color:var(--muted);font-weight:400;font-size:11px}\n.toc-actions{display:flex;gap:6px}\n.toc-actions button{border:1px solid var(--line);background:#f8fafc;border-radius:4px;padding:2px 6px;font-size:11px;cursor:pointer;color:#374151;font-family:inherit}\n.toc-list{list-style:none;margin:0;padding:0}\n.toc-item{display:flex;align-items:flex-start;gap:6px;padding:5px 4px;border-radius:5px;cursor:pointer}\n.toc-item:hover{background:#f3f5f8}\n.toc-item input{margin:2px 0 0;flex:0 0 auto;cursor:pointer}\n.toc-tag{font-weight:600;font-size:11px;flex:0 0 auto;white-space:nowrap;color:#6b7280}\n.toc-item.assistant .toc-tag{color:var(--accent)}\n.toc-text{flex:1 1 auto;color:#4b5563;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word;line-height:1.45}\n.toc-item.off .toc-text{color:#9ca3af;text-decoration:line-through}\n.toc-item.off .toc-tag{opacity:.55}\n.toc-empty{padding:16px 8px;color:var(--muted);font-size:12px;text-align:center;list-style:none}\n.toc-backdrop{display:none}\n\n/* \u7EB8\u9762 */\n.doc{background:#fff;width:calc(var(--paperw) - 2 * var(--margin));max-width:100%;\n  margin:14px auto 60px;padding:var(--margin);box-shadow:0 1px 6px rgba(0,0,0,.10)}\n@media (max-width:820px){ .doc{width:auto;padding:14px;margin:8px} }\n\n/* \u624B\u673A\u7AEF\uFF1A\u76EE\u5F55\u53D8\u6210\u5DE6\u4FA7\u62BD\u5C49\uFF0C\u70B9\u5DE5\u5177\u680F\u300C\u2630 \u76EE\u5F55\u300D\u62C9\u51FA */\n@media (max-width:900px){\n  .layout{display:block;padding:0}\n  .toc{position:fixed;left:0;top:0;bottom:0;margin:0;width:min(78vw,300px);max-height:none;z-index:30;\n    border-radius:0 8px 8px 0;border-left:0;transform:translateX(-105%);transition:transform .2s ease;\n    box-shadow:4px 0 24px rgba(0,0,0,.18);padding:14px}\n  .toc.open{transform:translateX(0)}\n  .toc-backdrop{display:block;position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:29;\n    opacity:0;pointer-events:none;transition:opacity .2s}\n  .toc-backdrop.open{opacity:1;pointer-events:auto}\n  .toolbar #toc-toggle{display:inline-flex;align-items:center;gap:4px}\n}\n\n.doc-title{font-size:1.55em;line-height:1.3;margin:0 0 .35em;font-weight:700}\n.meta{color:var(--muted);font-size:.82em;margin:0 0 1.6em;padding-bottom:.8em;border-bottom:1px solid var(--line)}\n.pair{margin:0 0 1.8em}\n.msg{margin:0 0 1.2em}\n.msg:last-child{margin-bottom:0}\n.role{font-size:.78em;color:var(--muted);letter-spacing:.04em;margin:0 0 .3em}\n.msg.assistant .role{color:var(--accent)}\n\n.blk{margin:0}\n.blk + .blk{margin-top:.72em}\nh2,h3,h4{margin:1.15em 0 .5em;line-height:1.35}\nh2{font-size:1.28em} h3{font-size:1.13em} h4{font-size:1.02em}\np{margin:0;text-align:justify;text-align-last:start;overflow-wrap:anywhere}\nul,ol{margin:0;padding-left:1.45em}\nli + li{margin-top:.28em}\ncode.inline{font-family:var(--font-mono);background:#f0f2f5;padding:.08em .32em;border-radius:3px;font-size:.9em}\npre{margin:0;font-family:var(--font-mono);background:var(--code-bg);border:1px solid var(--line);\n  border-radius:4px;padding:.75em .85em;font-size:.85em;line-height:1.5;white-space:pre-wrap;\n  word-break:break-word;overflow:auto}\npre .lang{display:block;font-size:.8em;color:var(--muted);margin-bottom:.4em;font-family:var(--font-body)}\ntable{width:100%;border-collapse:collapse;font-size:.9em}\nth,td{border:1px solid #d6dae0;padding:.38em .55em;text-align:left;vertical-align:top}\nth{background:#f7f8fa;font-weight:600}\nblockquote{margin:0;padding:.5em .9em;border-left:3px solid #cbd5e1;background:#fafbfc;color:#374151}\n.math{text-align:center;font-style:italic;font-size:1.05em;padding:.35em 0;font-family:var(--font-mono)}\n.thinking{background:#f8f9fb;border:1px dashed #d1d5db;color:#4b5563;font-size:.9em;padding:.6em .8em;border-radius:4px}\n.thinking .lbl{display:block;font-size:.85em;color:#9ca3af;margin-bottom:.3em}\n.note{font-size:.86em;color:#92400e;border-left:2px solid #f59e0b;padding-left:.6em}\n.blk-img{margin:.5em 0}\nimg{max-width:100%;max-height:var(--imgmax);object-fit:contain;display:block;margin:0 auto;border-radius:4px}\nfigcaption{text-align:center;color:var(--muted);font-size:.82em;margin-top:.35em}\nhr{border:0;border-top:1px solid var(--line);margin:1.2em 0}\na{color:var(--accent);text-decoration:none}\n\n/* \u6253\u5370\uFF1A\u5206\u9875\u89C4\u5219 */\n@media print{\n  body{background:#fff}\n  .toolbar,.toc,.toc-backdrop,#toc-toggle{display:none !important}\n  .layout{display:block;padding:0}\n  .doc{width:auto;max-width:none;margin:0;padding:0;box-shadow:none}\n  a{color:inherit}\n  pre{overflow:visible}\n  .blk-img,.blk-table,.blk-quote,.blk-code:not(.tall){break-inside:avoid;page-break-inside:avoid}\n  .blk-code.tall{break-inside:auto}\n  .keep{break-inside:avoid;page-break-inside:avoid}\n  .pair.breakpage{break-before:page;page-break-before:always}\n  thead{display:table-header-group}\n  tr{break-inside:avoid;page-break-inside:avoid}\n  p{orphans:3;widows:3}\n  h2,h3,h4{break-after:avoid}\n}\n\n/* A3 \u53CC\u680F\uFF1A\u6807\u9898\u5FC5\u987B\u5728\u5206\u680F\u5BB9\u5668\u5916\u9762\uFF08column-span \u5728\u6253\u5370\u91CC\u4E0D\u751F\u6548\uFF09 */\n.two-col .doc-body{column-count:2;column-gap:14mm}\n@media print{ .two-col .doc-body{column-count:2;column-gap:14mm} }\n';
 
   // vprint-rt:print-runtime
   function initPrint(win, ir, autoprint) {
@@ -1299,6 +1313,73 @@ ${toolbarHtml()}
       if (html != null) e.innerHTML = html;
       return e;
     }
+    var hiddenMsgs = {};
+    function msgSnippet(m) {
+      var parts = [];
+      var blocks = m.blocks || [];
+      for (var i = 0; i < blocks.length && parts.length < 3; i++) {
+        var b = blocks[i];
+        var t = "";
+        if (b.type === "code") t = b.code || "";
+        else if (b.type === "ul" || b.type === "ol") t = (b.items || []).join(" ");
+        else if (b.type === "table") t = (b.headers || []).join(" ");
+        else if (b.type === "image") t = b.alt || "\u56FE\u7247";
+        else t = b.text || "";
+        t = String(t).replace(/\s+/g, " ").trim();
+        if (t) parts.push(t);
+      }
+      return parts.join(" ");
+    }
+    function clip(s, n) {
+      s = String(s || "");
+      return s.length > n ? s.slice(0, n) + "\u2026" : s;
+    }
+    function toggleMsg(i, on) {
+      if (on) delete hiddenMsgs[i];
+      else hiddenMsgs[i] = true;
+      render();
+    }
+    function renderToc() {
+      var list = $("toc-list");
+      if (!list) return;
+      list.innerHTML = "";
+      var msgs = IR.messages || [];
+      var qn = 0, an = 0, shown = 0;
+      msgs.forEach(function(m, i) {
+        var li = el("li", "toc-item " + (m.role === "user" ? "user" : "assistant") + (hiddenMsgs[i] ? " off" : ""));
+        li.setAttribute("data-idx", String(i));
+        var cb = document2.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = !hiddenMsgs[i];
+        cb.setAttribute("data-idx", String(i));
+        if (cb.checked) shown += 1;
+        cb.addEventListener("change", function() {
+          toggleMsg(i, cb.checked);
+        });
+        var tag = document2.createElement("span");
+        tag.className = "toc-tag";
+        tag.textContent = m.role === "user" ? "\u95EE " + ++qn : "\u7B54 " + ++an;
+        var txt = document2.createElement("span");
+        txt.className = "toc-text";
+        txt.textContent = clip(msgSnippet(m), 40) || "\uFF08\u7A7A\uFF09";
+        li.appendChild(cb);
+        li.appendChild(tag);
+        li.appendChild(txt);
+        li.addEventListener("click", function(e) {
+          if (e.target === cb) return;
+          toggleMsg(i, !cb.checked);
+        });
+        list.appendChild(li);
+      });
+      if (!msgs.length) list.appendChild(el("li", "toc-empty", "\u6CA1\u6709\u6D88\u606F"));
+      var cnt = $("toc-count");
+      if (cnt) cnt.textContent = shown + "/" + msgs.length;
+    }
+    function setTocOpen(open) {
+      var toc = $("toc"), bd = $("toc-backdrop");
+      if (toc) toc.classList.toggle("open", !!open);
+      if (bd) bd.classList.toggle("open", !!open);
+    }
     function blockNode(b) {
       switch (b.type) {
         case "h2":
@@ -1357,7 +1438,8 @@ ${toolbarHtml()}
       var bodyWrap = el("div", "doc-body");
       doc.appendChild(bodyWrap);
       var pairs = [], cur = null;
-      (IR.messages || []).forEach(function(m) {
+      (IR.messages || []).forEach(function(m, mi) {
+        if (hiddenMsgs[mi]) return;
         if (!cur || m.role === "user") {
           cur = { msgs: [] };
           pairs.push(cur);
@@ -1390,6 +1472,7 @@ ${toolbarHtml()}
         });
         bodyWrap.appendChild(pw);
       });
+      renderToc();
       apply();
     }
     function pageCSS() {
@@ -1505,6 +1588,27 @@ ${toolbarHtml()}
         st.cols = e.target.checked;
         apply();
       });
+      var ta = $("toc-all");
+      if (ta) ta.addEventListener("click", function() {
+        hiddenMsgs = {};
+        render();
+      });
+      var tn = $("toc-none");
+      if (tn) tn.addEventListener("click", function() {
+        (IR.messages || []).forEach(function(m, i) {
+          hiddenMsgs[i] = true;
+        });
+        render();
+      });
+      var tt = $("toc-toggle");
+      if (tt) tt.addEventListener("click", function() {
+        var toc = $("toc");
+        setTocOpen(!(toc && toc.classList.contains("open")));
+      });
+      var tb = $("toc-backdrop");
+      if (tb) tb.addEventListener("click", function() {
+        setTocOpen(false);
+      });
       var pb = $("print");
       if (pb) pb.addEventListener("click", function() {
         markTall();
@@ -1523,6 +1627,8 @@ ${toolbarHtml()}
       render,
       applyPagination,
       markTall,
+      renderToc,
+      hiddenMsgs,
       set: function(patch) {
         Object.keys(patch).forEach(function(k) {
           st[k] = patch[k];
@@ -1554,7 +1660,7 @@ ${toolbarHtml()}
 
   // src/shell/userscript.js
   var NAME = "ChatPager";
-  var VERSION = "0.4.2";
+  var VERSION = "0.4.3";
   var NL = String.fromCharCode(10);
   async function extract4(adapter, doc) {
     if (typeof adapter.extractAsync === "function") return adapter.extractAsync(doc);

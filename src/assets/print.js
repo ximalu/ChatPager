@@ -45,6 +45,72 @@
   }
   function el(tag, cls, html) { var e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
 
+  /* ---- 会话目录：问题与回答各自独立勾选 ---- */
+  var hiddenMsgs = {};
+
+  function msgSnippet(m) {
+    var parts = [];
+    var blocks = m.blocks || [];
+    for (var i = 0; i < blocks.length && parts.length < 3; i++) {
+      var b = blocks[i];
+      var t = '';
+      if (b.type === 'code') t = b.code || '';
+      else if (b.type === 'ul' || b.type === 'ol') t = (b.items || []).join(' ');
+      else if (b.type === 'table') t = (b.headers || []).join(' ');
+      else if (b.type === 'image') t = b.alt || '图片';
+      else t = b.text || '';
+      t = String(t).replace(/\s+/g, ' ').trim();
+      if (t) parts.push(t);
+    }
+    return parts.join(' ');
+  }
+
+  function clip(s, n) { s = String(s || ''); return s.length > n ? s.slice(0, n) + '…' : s; }
+
+  function toggleMsg(i, on) {
+    if (on) delete hiddenMsgs[i]; else hiddenMsgs[i] = true;
+    render();
+  }
+
+  function renderToc() {
+    var list = $('toc-list');
+    if (!list) return;
+    list.innerHTML = '';
+    var msgs = IR.messages || [];
+    var qn = 0, an = 0, shown = 0;
+    msgs.forEach(function (m, i) {
+      var li = el('li', 'toc-item ' + (m.role === 'user' ? 'user' : 'assistant') + (hiddenMsgs[i] ? ' off' : ''));
+      li.setAttribute('data-idx', String(i));
+      var cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = !hiddenMsgs[i];
+      cb.setAttribute('data-idx', String(i));
+      if (cb.checked) shown += 1;
+      cb.addEventListener('change', function () { toggleMsg(i, cb.checked); });
+      var tag = document.createElement('span');
+      tag.className = 'toc-tag';
+      tag.textContent = m.role === 'user' ? ('问 ' + (++qn)) : ('答 ' + (++an));
+      var txt = document.createElement('span');
+      txt.className = 'toc-text';
+      txt.textContent = clip(msgSnippet(m), 40) || '（空）';
+      li.appendChild(cb); li.appendChild(tag); li.appendChild(txt);
+      li.addEventListener('click', function (e) {
+        if (e.target === cb) return;
+        toggleMsg(i, !cb.checked);
+      });
+      list.appendChild(li);
+    });
+    if (!msgs.length) list.appendChild(el('li', 'toc-empty', '没有消息'));
+    var cnt = $('toc-count');
+    if (cnt) cnt.textContent = shown + '/' + msgs.length;
+  }
+
+  function setTocOpen(open) {
+    var toc = $('toc'), bd = $('toc-backdrop');
+    if (toc) toc.classList.toggle('open', !!open);
+    if (bd) bd.classList.toggle('open', !!open);
+  }
+
   function blockNode(b) {
     switch (b.type) {
       case 'h2': case 'h3': case 'h4': case 'h5': case 'h6': {
@@ -80,7 +146,8 @@
     doc.appendChild(bodyWrap);
 
     var pairs = [], cur = null;
-    (IR.messages || []).forEach(function (m) {
+    (IR.messages || []).forEach(function (m, mi) {
+      if (hiddenMsgs[mi]) return;
       if (!cur || m.role === 'user') { cur = { msgs: [] }; pairs.push(cur); }
       cur.msgs.push(m);
     });
@@ -108,6 +175,7 @@
       });
       bodyWrap.appendChild(pw);
     });
+    renderToc();
     apply();
   }
 
@@ -193,12 +261,26 @@
     var pm = $('c-mode'); if (pm) pm.addEventListener('change', function (e) { st.mode = e.target.value; apply(); });
     var pn = $('c-pnum'); if (pn) pn.addEventListener('change', function (e) { st.pnum = e.target.checked; apply(); });
     var pc = $('c-cols'); if (pc) pc.addEventListener('change', function (e) { st.cols = e.target.checked; apply(); });
+    var ta = $('toc-all');
+    if (ta) ta.addEventListener('click', function () { hiddenMsgs = {}; render(); });
+    var tn = $('toc-none');
+    if (tn) tn.addEventListener('click', function () {
+      (IR.messages || []).forEach(function (m, i) { hiddenMsgs[i] = true; });
+      render();
+    });
+    var tt = $('toc-toggle');
+    if (tt) tt.addEventListener('click', function () {
+      var toc = $('toc');
+      setTocOpen(!(toc && toc.classList.contains('open')));
+    });
+    var tb = $('toc-backdrop');
+    if (tb) tb.addEventListener('click', function () { setTocOpen(false); });
     var pb = $('print'); if (pb) pb.addEventListener('click', function () { markTall(); setTimeout(function () { window.print(); }, 60); });
   }
 
   window.addEventListener('beforeprint', function () { applyPagination(); markTall(); });
   window.__CE = {
-    state: st, apply: apply, render: render, applyPagination: applyPagination, markTall: markTall,
+    state: st, apply: apply, render: render, applyPagination: applyPagination, markTall: markTall, renderToc: renderToc, hiddenMsgs: hiddenMsgs,
     set: function (patch) { Object.keys(patch).forEach(function (k) { st[k] = patch[k]; }); apply(); }
   };
 
