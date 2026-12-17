@@ -166,7 +166,9 @@ export function md2blocks(md) {
       const t = l.trim();
       if (!t) break;
       if (t.slice(0, 3) === '```') break;
-      if (headingLevel(t) || isBullet(l) || orderedHead(l) || t.charAt(0) === '|' || t.charAt(0) === '>') break;
+      if (headingLevel(t) || isBullet(l) || orderedHead(l) || t.charAt(0) === '>') break;
+      // 只有后面跟着分隔行时才当表格开头；否则（比如折行的图片 alt）当普通段落，避免外层死循环
+      if (t.charAt(0) === '|' && i + 1 < lines.length && isSepRow(lines[i + 1])) break;
       buf.push(l); i += 1;
     }
     pushP(buf);

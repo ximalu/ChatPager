@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatPager
 // @namespace    chatexport.local
-// @version      0.4.3
+// @version      0.4.4
 // @description  导出 AI 对话为可排版的打印页（PDF / HTML / MD）— 全程本地
 // @author       ximalu
 // @match        https://chatgpt.com/*
@@ -458,7 +458,8 @@
         const t = l.trim();
         if (!t) break;
         if (t.slice(0, 3) === "```") break;
-        if (headingLevel(t) || isBullet(l) || orderedHead(l) || t.charAt(0) === "|" || t.charAt(0) === ">") break;
+        if (headingLevel(t) || isBullet(l) || orderedHead(l) || t.charAt(0) === ">") break;
+        if (t.charAt(0) === "|" && i + 1 < lines.length && isSepRow(lines[i + 1])) break;
         buf.push(l);
         i += 1;
       }
@@ -514,9 +515,59 @@
     }
     return { error: errors.join(" | ") };
   }
-  function contentToBlocks(content) {
+  function dilFallback(msg) {
+    const md = msg && msg.metadata && msg.metadata.model_dil_v2 && msg.metadata.model_dil_v2.fallbackMarkdown;
+    return typeof md === "string" && md.trim() ? md : null;
+  }
+  function imageGroupToMd(data, msg) {
+    let queries;
+    try {
+      queries = (JSON.parse(data) || {}).query;
+    } catch (e) {
+      return "";
+    }
+    if (!Array.isArray(queries)) return "";
+    const dil = msg && msg.metadata && msg.metadata.model_dil_v2;
+    const comps = dil && dil.appData && dil.appData.opGenui && dil.appData.opGenui.componentResults;
+    const out = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const id of Object.keys(comps || {})) {
+      const c = comps[id];
+      const imgs = c && c.state && Array.isArray(c.state.images) ? c.state.images : [];
+      for (const im of imgs) {
+        if (!im || !im.image_search_query || queries.indexOf(im.image_search_query) < 0) continue;
+        const src = im.content_url || im.url;
+        if (!src || seen.has(src)) continue;
+        seen.add(src);
+        const alt = String(im.title || "image").replace(/[\r\n]+/g, " ").replace(/[\[\]]/g, " ").replace(/\s+/g, " ").trim() || "image";
+        const safeSrc = String(src).replace(/\(/g, "%28").replace(/\)/g, "%29");
+        out.push("![" + alt + "](" + safeSrc + ")");
+      }
+    }
+    return out.join("\n\n");
+  }
+  function cleanInteractiveMd(md, msg) {
+    let s = md.replace(/<escape>([\s\S]*?)<\/escape>/g, "$1");
+    s = s.replace(/\uE200image_group\uE202([^\uE200\uE201]*)\uE201/gu, (m, data) => imageGroupToMd(data, msg));
+    s = s.replace(/\uE200url\uE202([^\uE200\uE201\uE202]*)\uE202([^\uE200\uE201\uE202]+)\uE201/gu, "[$1]($2)");
+    s = s.replace(/\uE200entity\uE202([^\uE200\uE201]*)\uE201/gu, (m, data) => {
+      try {
+        const j = JSON.parse(data);
+        if (Array.isArray(j) && typeof j[1] === "string") return j[1];
+      } catch (e) {
+      }
+      return "";
+    });
+    return s.replace(/[\uE200-\uE20F]/g, "");
+  }
+  function contentToBlocks(msg) {
+    const content = msg.content || {};
     const type = content.content_type;
     const parts = content.parts || [];
+    if (type === "text") {
+      const fb = dilFallback(msg);
+      if (fb) return md2blocks(cleanInteractiveMd(fb, msg));
+    }
     if (type === "code") {
       const code = typeof parts[0] === "string" ? parts[0] : "";
       return [{ type: "code", lang: content.language || "", code }];
@@ -559,7 +610,7 @@
       if (!msg || !msg.author) continue;
       const role = msg.author.role;
       if (role !== "user" && role !== "assistant") continue;
-      const blocks = contentToBlocks(msg.content || {});
+      const blocks = contentToBlocks(msg);
       if (!blocks.length) continue;
       const flat = blocks.map((b) => (b.text || b.code || (b.items || []).join(" ")) + "").join(" ").trim().toLowerCase();
       if (flat === "original custom instructions no longer available") continue;
@@ -1660,7 +1711,7 @@ ${toolbarHtml()}
 
   // src/shell/userscript.js
   var NAME = "ChatPager";
-  var VERSION = "0.4.3";
+  var VERSION = "0.4.4";
   var NL = String.fromCharCode(10);
   async function extract4(adapter, doc) {
     if (typeof adapter.extractAsync === "function") return adapter.extractAsync(doc);

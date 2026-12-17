@@ -90,6 +90,13 @@ MIT。随便用，注明出处即可。
 
 ## 履历
 
+### 2026-12-17（0.4.4）
+- 接口路径支持 ChatGPT「Intelligent UI」（DIL）回复：`content.parts` 里是 `<box>`/`<row>` 组件源码，
+  改用 ChatGPT 自己存的 `metadata.model_dil_v2.fallbackMarkdown`（参考 pionxzh/chatgpt-exporter，未登录/分享页同样生效）
+- fallbackMarkdown 控制符清理：`<escape>` 解包、`url` 标记转链接、`entity` 取名字、`image_group` 用
+  `componentResults.state.images`（AsyncImage 搜到的图）补回成图片，其余私有区标记丢掉 — 插图不再丢
+- 修 md2blocks 死循环：以 `|` 开头但不是表格的行（例如折行的图片 alt）曾被外层循环卡住；现在只有后面跟分隔行才当表格
+
 ### 2026-12-17（0.4.3）
 - 工作台加「会话目录」侧栏：问题和回答各自独立勾选（问 1 / 答 1 编号 + 摘要），可全选/全不选，
   勾选只过滤 IR 渲染，排版参数与打印随之生效；桌面常驻左侧，手机端变成左侧抽屉（工具栏「☰ 目录」拉出，点遮罩收起）

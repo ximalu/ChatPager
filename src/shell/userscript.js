@@ -11,7 +11,7 @@ import { PRINT_CSS } from 'virtual:print-assets';
 import { initPrint } from 'virtual:print-runtime';
 
 const NAME = 'ChatPager';
-const VERSION = '0.4.3';
+const VERSION = '0.4.4';
 const NL = String.fromCharCode(10);
 
 async function extract(adapter, doc) {
