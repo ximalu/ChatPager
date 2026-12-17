@@ -90,6 +90,14 @@ MIT。随便用，注明出处即可。
 
 ## 履历
 
+### 2026-12-17（0.4.1）
+- ChatGPT 2026-11 app-shell 新前端适配：按 `[data-content-search-unit-key]` 的 `<turn>:<index>:<role>` 判角色，
+  正文取 `[data-user-message-bubble]` / `[data-markdown-text-style]`；隐藏的旧会话容器（display:none）不再混入
+- 接口优先补认证：`/api/auth/session` 取 accessToken 带 Bearer（只带 cookie 会 404），并试新端点
+  `/backend-api/conversations/<id>?include_has_versions=true`
+- 修复悬浮面板：状态/报错提示移到菜单面板外（原来一点就收起看不到任何反馈）；同步预开空标签页，
+  避免 await 后丢用户手势被弹窗拦截
+
 ### 2026-12-02
 - M0：打印页打样（4 预设、A4/A3、字号/行距/边距、长图限高、长代码跨页断行）
 - M1：IR + ChatGPT/Gemini/Grok 适配器（jsdom 夹具测试）、HTML/MD 输出器

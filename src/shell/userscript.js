@@ -7,7 +7,7 @@ import { mountFab } from './fab.js';
 import { PRINT_CSS, PRINT_JS } from 'virtual:print-assets';
 
 const NAME = 'ChatPager';
-const VERSION = '0.4.0';
+const VERSION = '0.4.1';
 const NL = String.fromCharCode(10);
 
 async function extract(adapter, doc) {
@@ -33,9 +33,32 @@ async function copyText(text) {
 
 async function openWorkbench(adapter, mode, setStatus) {
   setStatus('提取中…');
-  const { ir, probe } = await extract(adapter, document);
+  // 在点击事件里同步开窗：await 之后 Chrome 可能丢了用户手势，弹窗会被拦
+  const win = window.open('', '_blank');
+  if (!win || !win.document) {
+    setStatus('浏览器拦了新标签：请允许本站弹窗，再试一次', true);
+    return;
+  }
+  try {
+    win.document.write('<!doctype html><meta charset="utf-8"><title>ChatPager 提取中…</title>'
+      + '<body style="font:14px -apple-system,sans-serif;padding:24px;color:#333">正在提取对话…</body>');
+    win.document.close();
+  } catch (e) {}
+  const abort = (msg) => {
+    try { win.close(); } catch (e) {}
+    setStatus(msg, true);
+  };
+
+  let res;
+  try {
+    res = await extract(adapter, document);
+  } catch (err) {
+    abort('提取出错：' + (err && err.message ? err.message : err));
+    return;
+  }
+  const { ir, probe } = res;
   if (!ir.messages.length) {
-    setStatus('没找到消息（' + (probe.via || 'dom') + '）' + NL + short(probe, 180) + NL + '点“诊断”可复制完整信息', true);
+    abort('没找到消息（' + (probe.via || 'dom') + '）' + NL + short(probe, 180) + NL + '点“诊断”可复制完整信息');
     return;
   }
   const stats = { total: 0, failed: 0 };
@@ -48,11 +71,6 @@ async function openWorkbench(adapter, mode, setStatus) {
   const html = buildHtmlDoc(ir, { css: PRINT_CSS, js: PRINT_JS, title: ir.meta.title, autoprint: mode === 'print' });
   // 不用 blob URL：Chromium 会拦“打开另一个文档创建的 blob”；
   // about:blank 继承 opener 的源，document.write 兼容性最好。
-  const win = window.open('', '_blank');
-  if (!win || !win.document) {
-    setStatus('浏览器拦了新标签：请允许本站弹窗，或用“直接打印”', true);
-    return;
-  }
   win.document.open();
   win.document.write(html);
   win.document.close();

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatPager
 // @namespace    chatexport.local
-// @version      0.4.0
+// @version      0.4.1
 // @description  导出 AI 对话为可排版的打印页（PDF / HTML / MD）— 全程本地
 // @author       ximalu
 // @match        https://chatgpt.com/*
@@ -130,6 +130,7 @@
       const tag = child.tagName.toLowerCase();
       if (SKIP_TAGS.has(tag)) continue;
       if (child.getAttribute && child.getAttribute("aria-hidden") === "true") continue;
+      if (opts && opts.skipSelector && child.matches && child.matches(opts.skipSelector)) continue;
       if (child.className && typeof child.className === "string" && /(^|\s)(sr-only|visually-hidden)(\s|$)/.test(child.className)) continue;
       if (child.querySelector && child.querySelector("button") && !child.querySelector("p,ul,ol,pre,table,h1,h2,h3,h4,blockquote")) continue;
       if (child.classList && (child.classList.contains("katex-display") || child.classList.contains("katex"))) {
@@ -230,6 +231,15 @@
     const blocks = [];
     const stats = { imgCount: 0, mathCount: 0, tableCount: 0, codeCount: 0 };
     if (!root) return { blocks, stats };
+    if (!root.children || !root.children.length) {
+      if (root.tagName && root.tagName.toLowerCase() === "img") {
+        if (!isUiImage(root)) blocks.push(imageBlock(root));
+      } else {
+        const t = inlineToMd(root);
+        if (t) blocks.push({ type: "p", text: t });
+      }
+      return { blocks, stats };
+    }
     walk(root, blocks, stats, opts);
     return { blocks, stats };
   }
@@ -463,19 +473,46 @@
     const i = parts.indexOf("c");
     return i >= 0 && parts[i + 1] ? parts[i + 1] : null;
   }
-  async function fetchConversation(cid, base = "") {
+  async function getSessionToken() {
     try {
-      const r = await fetch(base + "/backend-api/conversation/" + encodeURIComponent(cid), {
-        credentials: "include",
-        headers: { accept: "*/*" }
-      });
-      if (!r.ok) return { error: "HTTP " + r.status };
-      const json = await r.json();
-      if (!json || !json.mapping) return { error: "no mapping" };
-      return { json };
+      const r = await fetch("/api/auth/session", { credentials: "include", headers: { accept: "*/*" } });
+      if (!r.ok) return { error: "session HTTP " + r.status };
+      const j = await r.json();
+      return j && j.accessToken ? { token: j.accessToken } : { error: "session \u65E0 accessToken" };
     } catch (e) {
       return { error: String(e && e.message ? e.message : e) };
     }
+  }
+  async function fetchConversation(cid, base = "") {
+    const errors = [];
+    const auth = await getSessionToken();
+    const headers = { accept: "*/*" };
+    if (auth.token) {
+      headers.Authorization = "Bearer " + auth.token;
+      headers["X-Authorization"] = "Bearer " + auth.token;
+    } else {
+      errors.push("token:" + (auth.error || "n/a"));
+    }
+    const id = encodeURIComponent(cid);
+    const urls = [
+      base + "/backend-api/conversation/" + id,
+      base + "/backend-api/conversations/" + id + "?include_has_versions=true&num_turns=50"
+    ];
+    for (const url of urls) {
+      try {
+        const r = await fetch(url, { credentials: "include", headers });
+        if (!r.ok) {
+          errors.push(r.status + " " + url.replace(/^https?:\/\/[^/]+/, ""));
+          continue;
+        }
+        const json = await r.json();
+        if (json && json.mapping) return { json };
+        errors.push("no-mapping keys=" + Object.keys(json || {}).slice(0, 8).join(","));
+      } catch (e) {
+        errors.push(String(e && e.message ? e.message : e));
+      }
+    }
+    return { error: errors.join(" | ") };
   }
   function contentToBlocks(content) {
     const type = content.content_type;
@@ -709,40 +746,63 @@
     hosts: ["chatgpt.com", "chat.openai.com"]
   };
   var TIERS = {
+    unitKey: "[data-content-search-unit-key]",
     roleAttr: "[data-message-author-role]",
     turnTestId: '[data-testid^="conversation-turn"]',
     article: "main article"
   };
-  var BODY_SEL = [".markdown", '[class*="prose"]', "[data-message-id]"];
+  var USER_BODY_SEL = ["[data-user-message-bubble] .whitespace-pre-wrap", "[data-user-message-bubble]"];
+  var ASSISTANT_BODY_SEL = ["[data-markdown-text-style]", "[data-dil-response]"];
+  var OLD_BODY_SEL = [".markdown", '[class*="prose"]', "[data-message-id]"];
+  function inHidden(el) {
+    for (let a = el; a && a.nodeType === 1; a = a.parentElement) {
+      if (a.hidden) return true;
+      const st = a.getAttribute && a.getAttribute("style");
+      if (st && /display\s*:\s*none/i.test(st)) return true;
+    }
+    return false;
+  }
+  function roleFromUnit(el) {
+    const v = el.getAttribute("data-content-search-unit-key") || "";
+    const m = /:(user|assistant)\s*$/.exec(v);
+    return m ? m[1] : null;
+  }
+  function pick(root, selectors) {
+    for (const sel of selectors) {
+      const hit = root.querySelector(sel);
+      if (hit) return hit;
+    }
+    return null;
+  }
   function extract(doc = document) {
     const probe = {};
     for (const [k, sel] of Object.entries(TIERS)) probe[k] = doc.querySelectorAll(sel).length;
-    let items = Array.from(doc.querySelectorAll(TIERS.roleAttr)).map((el) => ({
-      el,
-      role: el.getAttribute("data-message-author-role") === "user" ? "user" : "assistant"
-    }));
+    let items = Array.from(doc.querySelectorAll(TIERS.unitKey)).filter((el) => !inHidden(el)).map((el) => ({ el, role: roleFromUnit(el) })).filter((it) => it.role);
     if (!items.length) {
-      items = Array.from(doc.querySelectorAll(TIERS.turnTestId)).map((turn) => {
+      items = Array.from(doc.querySelectorAll(TIERS.roleAttr)).filter((el) => !inHidden(el)).map((el) => ({
+        el,
+        role: el.getAttribute("data-message-author-role") === "user" ? "user" : "assistant"
+      }));
+    }
+    if (!items.length) {
+      items = Array.from(doc.querySelectorAll(TIERS.turnTestId)).filter((el) => !inHidden(el)).map((turn) => {
         const inner = turn.querySelector("[data-message-author-role]");
         const role = inner && inner.getAttribute("data-message-author-role") === "user" ? "user" : turn.querySelector('[data-message-author-role="user"]') ? "user" : "assistant";
         return { el: inner || turn, role };
       });
     }
     if (!items.length) {
-      items = Array.from(doc.querySelectorAll(TIERS.article)).map((a) => ({
+      items = Array.from(doc.querySelectorAll(TIERS.article)).filter((el) => !inHidden(el)).map((a) => ({
         el: a,
         role: a.querySelector('[data-message-author-role="user"]') ? "user" : "assistant"
       }));
     }
     const messages = [];
+    const blocksOpts = { skipSelector: "[data-conversation-role]" };
     for (const it of items) {
-      let body = null;
-      for (const sel of BODY_SEL) {
-        body = it.el.querySelector(sel);
-        if (body) break;
-      }
-      const root = body || it.el;
-      const { blocks } = htmlToBlocks(root);
+      const body = it.role === "user" ? pick(it.el, USER_BODY_SEL) : pick(it.el, ASSISTANT_BODY_SEL);
+      const root = body || pick(it.el, OLD_BODY_SEL) || it.el;
+      const { blocks } = htmlToBlocks(root, blocksOpts);
       if (!blocks.length) continue;
       messages.push({ role: it.role, blocks });
     }
@@ -801,6 +861,11 @@
       classProse: '[class*="prose"]',
       dataMsgId: "[data-message-id]",
       anyArticle: "article",
+      turnKey: "[data-turn-key]",
+      userBubble: "[data-user-message-bubble]",
+      mdStyle: "[data-markdown-text-style]",
+      dilResponse: "[data-dil-response]",
+      chatgptCitation: 'a[data-testid="chatgpt-citation"]',
       anyShadowHost: "*"
     };
     const hintCounts = {};
@@ -1105,22 +1170,25 @@ ${toolbarHtml()}
     const style = document.createElement("style");
     style.textContent = `
     :host{all:initial}
-    .wrap{font:500 13px/1.4 -apple-system,"Noto Sans CJK SC",sans-serif;color:#111}
+    .wrap{position:relative;display:flex;flex-direction:column;align-items:flex-end;gap:6px;
+      font:500 13px/1.4 -apple-system,"Noto Sans CJK SC",sans-serif;color:#111}
     .fab{display:flex;align-items:center;gap:6px;padding:9px 13px;border-radius:999px;
       background:rgba(17,24,39,.88);color:#fff;box-shadow:0 6px 20px rgba(0,0,0,.25);
       cursor:pointer;user-select:none;backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,.14)}
     .fab:active{transform:scale(.97)}
     .dot{width:7px;height:7px;border-radius:50%;background:#4ade80}
     .panel{position:absolute;right:0;bottom:52px;width:210px;background:#fff;border-radius:12px;
-      box-shadow:0 12px 40px rgba(0,0,0,.22);overflow:hidden;display:none}
+      box-shadow:0 12px 40px rgba(0,0,0,.22);overflow:hidden;display:none;z-index:3}
     .panel.open{display:block}
     .item{padding:11px 14px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px}
     .item:hover{background:#f3f4f6}
     .item small{color:#6b7280;font-weight:400}
     .hd{padding:9px 14px;font-size:11px;color:#6b7280;border-bottom:1px solid #eef0f3;background:#fafbfc}
-    .status{padding:8px 14px;font-size:11px;color:#6b7280;border-top:1px solid #eef0f3;display:none;white-space:pre-wrap}
+    .status{display:none;max-width:280px;padding:8px 10px;border-radius:10px;font-size:11px;font-weight:400;line-height:1.5;
+      background:rgba(17,24,39,.92);color:#fff;white-space:pre-wrap;word-break:break-word;
+      box-shadow:0 6px 20px rgba(0,0,0,.25)}
     .status.show{display:block}
-    .err{color:#b91c1c}
+    .status.err{background:#991b1b}
   `;
     const wrap = document.createElement("div");
     wrap.className = "wrap";
@@ -1130,8 +1198,8 @@ ${toolbarHtml()}
       <div class="item" data-act="workbench">\u6253\u5F00\u5DE5\u4F5C\u53F0 <small>\u53EF\u8C03\u5B57\u53F7/\u7EB8\u5F20</small></div>
       <div class="item" data-act="print">\u76F4\u63A5\u6253\u5370 <small>\u5B58 PDF</small></div>
       <div class="item" data-act="diag">\u8BCA\u65AD <small>\u590D\u5236\u9875\u9762\u4FE1\u606F</small></div>
-      <div class="status" id="status"></div>
     </div>
+    <div class="status" id="status"></div>
     <div class="fab" id="fab"><span class="dot"></span>\u5BFC\u51FA</div>
   `;
     root.append(style, wrap);
@@ -1382,7 +1450,7 @@ ${toolbarHtml()}
 
   // src/shell/userscript.js
   var NAME = "ChatPager";
-  var VERSION = "0.4.0";
+  var VERSION = "0.4.1";
   var NL = String.fromCharCode(10);
   async function extract4(adapter, doc) {
     if (typeof adapter.extractAsync === "function") return adapter.extractAsync(doc);
@@ -1420,9 +1488,33 @@ ${toolbarHtml()}
   }
   async function openWorkbench(adapter, mode, setStatus) {
     setStatus("\u63D0\u53D6\u4E2D\u2026");
-    const { ir, probe } = await extract4(adapter, document);
+    const win = window.open("", "_blank");
+    if (!win || !win.document) {
+      setStatus("\u6D4F\u89C8\u5668\u62E6\u4E86\u65B0\u6807\u7B7E\uFF1A\u8BF7\u5141\u8BB8\u672C\u7AD9\u5F39\u7A97\uFF0C\u518D\u8BD5\u4E00\u6B21", true);
+      return;
+    }
+    try {
+      win.document.write('<!doctype html><meta charset="utf-8"><title>ChatPager \u63D0\u53D6\u4E2D\u2026</title><body style="font:14px -apple-system,sans-serif;padding:24px;color:#333">\u6B63\u5728\u63D0\u53D6\u5BF9\u8BDD\u2026</body>');
+      win.document.close();
+    } catch (e) {
+    }
+    const abort = (msg) => {
+      try {
+        win.close();
+      } catch (e) {
+      }
+      setStatus(msg, true);
+    };
+    let res;
+    try {
+      res = await extract4(adapter, document);
+    } catch (err) {
+      abort("\u63D0\u53D6\u51FA\u9519\uFF1A" + (err && err.message ? err.message : err));
+      return;
+    }
+    const { ir, probe } = res;
     if (!ir.messages.length) {
-      setStatus("\u6CA1\u627E\u5230\u6D88\u606F\uFF08" + (probe.via || "dom") + "\uFF09" + NL + short(probe, 180) + NL + "\u70B9\u201C\u8BCA\u65AD\u201D\u53EF\u590D\u5236\u5B8C\u6574\u4FE1\u606F", true);
+      abort("\u6CA1\u627E\u5230\u6D88\u606F\uFF08" + (probe.via || "dom") + "\uFF09" + NL + short(probe, 180) + NL + "\u70B9\u201C\u8BCA\u65AD\u201D\u53EF\u590D\u5236\u5B8C\u6574\u4FE1\u606F");
       return;
     }
     const stats = { total: 0, failed: 0 };
@@ -1433,11 +1525,6 @@ ${toolbarHtml()}
       }));
     }
     const html = buildHtmlDoc(ir, { css: PRINT_CSS, js: PRINT_JS, title: ir.meta.title, autoprint: mode === "print" });
-    const win = window.open("", "_blank");
-    if (!win || !win.document) {
-      setStatus("\u6D4F\u89C8\u5668\u62E6\u4E86\u65B0\u6807\u7B7E\uFF1A\u8BF7\u5141\u8BB8\u672C\u7AD9\u5F39\u7A97\uFF0C\u6216\u7528\u201C\u76F4\u63A5\u6253\u5370\u201D", true);
-      return;
-    }
     win.document.open();
     win.document.write(html);
     win.document.close();

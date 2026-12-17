@@ -70,6 +70,7 @@ function walk(node, out, stats, opts) {
     const tag = child.tagName.toLowerCase();
     if (SKIP_TAGS.has(tag)) continue;
     if (child.getAttribute && child.getAttribute('aria-hidden') === 'true') continue;
+    if (opts && opts.skipSelector && child.matches && child.matches(opts.skipSelector)) continue;
     if (child.className && typeof child.className === 'string' && /(^|\s)(sr-only|visually-hidden)(\s|$)/.test(child.className)) continue;
     // UI 工具条 / 代码块头（“python”+Copy code）：只有按钮和标签，没有实际内容
     if (child.querySelector && child.querySelector('button')
@@ -169,6 +170,16 @@ export function htmlToBlocks(root, opts = {}) {
   const blocks = [];
   const stats = { imgCount: 0, mathCount: 0, tableCount: 0, codeCount: 0 };
   if (!root) return { blocks, stats };
+  // 根节点本身就是叶子（例如直接选中 .whitespace-pre-wrap / 纯文本块）
+  if (!root.children || !root.children.length) {
+    if (root.tagName && root.tagName.toLowerCase() === 'img') {
+      if (!isUiImage(root)) blocks.push(imageBlock(root));
+    } else {
+      const t = inlineToMd(root);
+      if (t) blocks.push({ type: 'p', text: t });
+    }
+    return { blocks, stats };
+  }
   walk(root, blocks, stats, opts);
   return { blocks, stats };
 }

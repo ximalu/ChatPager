@@ -1,0 +1,109 @@
+<!doctype html>
+<!--
+  ChatGPT 2026-11 app-shell 新前端 DOM 结构（合成夹具：结构照真实页面写，正文是虚构对话）。
+  来源参考：nuncaeslupus/ai-chat-exporter selectors.ts + app-shell-2026-11.html / thread-cache-2026-12.html。
+  要点：
+  - [data-turn-key] 包一问一答
+  - 每条消息是 [data-content-search-unit-key]，value = <turn>:<index>:<role> —— 角色只能从这个值判断
+  - 用户正文在 [data-user-message-bubble] 里（.whitespace-pre-wrap），助手正文在 [data-markdown-text-style]
+  - h4[data-conversation-role] 只是「你说：/ChatGPT 说：」标签，不能当正文
+  - 切对话后旧会话留在 display:none 的隐藏容器里，必须排除
+-->
+<html lang="zh-CN">
+  <head>
+    <title>修订记录位置建议 - ChatGPT</title>
+  </head>
+  <body>
+    <main>
+      <div data-app-shell-focus-area="" class="flex h-full min-h-0 min-w-0 flex-1 flex-col">
+        <div class="contents">
+          <div class="relative flex h-full min-h-0 w-full flex-1 flex-col" style="display: none !important">
+            <div data-turn-key="old-turn-0">
+              <div data-content-search-turn-key="old-turn-0">
+                <div data-talvt-turn-state="complete">
+                  <h4 data-conversation-role="user"><span>你说：</span></h4>
+                  <div data-chatgpt-search-unit-key="old-turn-0:0:user">
+                    <div data-content-search-unit-key="old-turn-0:0:user">
+                      <div data-user-message-bubble="">
+                        <div class="whitespace-pre-wrap">STALE 旧会话的问题</div>
+                      </div>
+                    </div>
+                  </div>
+                  <div data-content-search-unit-key="old-turn-0:1:assistant">
+                    <h4 data-conversation-role="assistant"><span>ChatGPT 说：</span></h4>
+                    <div data-chatgpt-selection-message-id="old-a1">
+                      <div data-markdown-text-style=""><p>STALE 旧会话的回答</p></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="contents">
+          <div class="relative flex h-full min-h-0 w-full flex-1 flex-col">
+            <div data-turn-key="turn-0">
+              <div data-content-search-turn-key="turn-0">
+                <div data-talvt-turn-state="complete">
+                  <h4 data-conversation-role="user"><span>你说：</span></h4>
+                  <div data-chatgpt-search-unit-key="turn-0:0:user" data-chatgpt-search-message-ids="u0">
+                    <div data-content-search-unit-key="turn-0:0:user">
+                      <div data-user-message-bubble="">
+                        <div class="whitespace-pre-wrap">文档的修订记录，一般要放在前面吗？后面不行？</div>
+                      </div>
+                    </div>
+                  </div>
+                  <div data-content-search-unit-key="turn-0:2:assistant">
+                    <h4 data-conversation-role="assistant"><span>ChatGPT 说：</span></h4>
+                    <div data-chatgpt-selection-message-id="a0">
+                      <div data-markdown-text-style="">
+                        <p>可以放在后面，而且修订记录放在文档末尾完全合理。<span class="ms-1"><a data-testid="chatgpt-citation" href="https://example.com/spec" target="_blank"><span class="truncate">规范原文</span></a></span></p>
+                        <h2>先给结论</h2>
+                        <ul>
+                          <li>前置：读者要先知道改了什么</li>
+                          <li>后置：文档主体优先</li>
+                        </ul>
+                        <pre><code class="language-bash">git log --oneline</code></pre>
+                        <table>
+                          <thead>
+                            <tr><th>项</th><th>建议</th></tr>
+                          </thead>
+                          <tbody>
+                            <tr><td>版本号</td><td>放前面</td></tr>
+                            <tr><td>修订日期</td><td>放后面</td></tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div data-turn-key="turn-1">
+              <div data-content-search-turn-key="turn-1">
+                <div data-talvt-turn-state="complete">
+                  <h4 data-conversation-role="user"><span>你说：</span></h4>
+                  <div data-chatgpt-search-unit-key="turn-1:0:user" data-chatgpt-search-message-ids="u1">
+                    <div data-content-search-unit-key="turn-1:0:user">
+                      <div data-user-message-bubble="">
+                        <div class="whitespace-pre-wrap">那放在页脚里可以吗？</div>
+                      </div>
+                    </div>
+                  </div>
+                  <div data-content-search-unit-key="turn-1:2:assistant">
+                    <h4 data-conversation-role="assistant"><span>ChatGPT 说：</span></h4>
+                    <div data-chatgpt-selection-message-id="a1">
+                      <div data-markdown-text-style="">
+                        <p>可以，页脚适合放版本与日期的简短记录。</p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </body>
+</html>

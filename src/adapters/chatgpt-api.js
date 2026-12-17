@@ -2,6 +2,11 @@
 // 为什么优先于 DOM：页面渲染是虚拟列表，没滚到的消息根本不在 DOM 里；
 // 接口一次返回完整消息树（角色/正文/图片指针），不受改版和滚动影响。
 // 代价：这是非官方接口，可能变——所以保留 DOM 兜底。
+//
+// 2026-12 实测：只带 cookie 调 /backend-api/conversation/<id> 返回 404；
+// 需要 `/api/auth/session` 拿 accessToken，带 Authorization: Bearer 才有 200。
+// 另一个说法是新前端换成了 /backend-api/conversations/<id>?include_has_versions=true，
+// 两个都试，哪个返回带 mapping 的 JSON 就用哪个。
 import { md2blocks } from '../core/md2blocks.js';
 import { createIR } from '../core/ir.js';
 
@@ -11,19 +16,48 @@ export function conversationId(loc = location) {
   return i >= 0 && parts[i + 1] ? parts[i + 1] : null;
 }
 
-export async function fetchConversation(cid, base = '') {
+async function getSessionToken() {
   try {
-    const r = await fetch(base + '/backend-api/conversation/' + encodeURIComponent(cid), {
-      credentials: 'include',
-      headers: { accept: '*/*' },
-    });
-    if (!r.ok) return { error: 'HTTP ' + r.status };
-    const json = await r.json();
-    if (!json || !json.mapping) return { error: 'no mapping' };
-    return { json };
+    const r = await fetch('/api/auth/session', { credentials: 'include', headers: { accept: '*/*' } });
+    if (!r.ok) return { error: 'session HTTP ' + r.status };
+    const j = await r.json();
+    return j && j.accessToken ? { token: j.accessToken } : { error: 'session 无 accessToken' };
   } catch (e) {
     return { error: String(e && e.message ? e.message : e) };
   }
+}
+
+export async function fetchConversation(cid, base = '') {
+  const errors = [];
+  const auth = await getSessionToken();
+  const headers = { accept: '*/*' };
+  if (auth.token) {
+    // 只在本函数栈里用，不写日志、不进返回值
+    headers.Authorization = 'Bearer ' + auth.token;
+    headers['X-Authorization'] = 'Bearer ' + auth.token;
+  } else {
+    errors.push('token:' + (auth.error || 'n/a'));
+  }
+  const id = encodeURIComponent(cid);
+  const urls = [
+    base + '/backend-api/conversation/' + id,
+    base + '/backend-api/conversations/' + id + '?include_has_versions=true&num_turns=50',
+  ];
+  for (const url of urls) {
+    try {
+      const r = await fetch(url, { credentials: 'include', headers });
+      if (!r.ok) {
+        errors.push(r.status + ' ' + url.replace(/^https?:\/\/[^/]+/, ''));
+        continue;
+      }
+      const json = await r.json();
+      if (json && json.mapping) return { json };
+      errors.push('no-mapping keys=' + Object.keys(json || {}).slice(0, 8).join(','));
+    } catch (e) {
+      errors.push(String(e && e.message ? e.message : e));
+    }
+  }
+  return { error: errors.join(' | ') };
 }
 
 function contentToBlocks(content) {
